@@ -5,6 +5,7 @@ package ai.tambo.foundation.ngoma.moduls.conversations
 import ai.tambo.foundation.ngoma.NGomaCore
 import ai.tambo.foundation.ngoma.models.conversations.Conversation
 import ai.tambo.foundation.ngoma.models.conversations.ConversationMember
+import ai.tambo.foundation.ngoma.models.conversations.HiddenMessage
 import ai.tambo.foundation.ngoma.models.conversations.Message
 import ai.tambo.foundation.ngoma.models.conversations.Reaction
 import ai.tambo.foundation.ngoma.models.utilisateurs.User
@@ -156,13 +157,19 @@ fun ngomaMarkRead(conversationId: String, userId: String): String {
 
 /**
  * Retourne les messages d'une conversation dans l'ordre chronologique (RG-C8).
+ * RG-M11 : deletedForMe = true pour les messages que cet utilisateur a supprimés pour lui.
  */
 @JsExport
 @JsName("ngomaMessages")
-fun ngomaMessages(conversationId: String): String {
+fun ngomaMessages(conversationId: String, userId: String): String {
     checkReady()?.let { return it }
     return try {
         val cid  = conversationId.toLongOrNull() ?: return error("INVALID_ID")
+        val uid  = userId.toLongOrNull()
+        val hidden = all(HiddenMessage.tms)
+            .filter { n { it.user_?._id_ } == uid }
+            .mapNotNull { n { it.message_?._id_ } }
+            .toSet()
         val list = all(Message.tms)
             .filter { n { it.conversation_?._id_ } == cid }
             .sortedBy { n { it.sentAt_?.toString() } ?: "" }
@@ -184,6 +191,7 @@ fun ngomaMessages(conversationId: String): String {
                     "attachment"    to msg.attachment_,
                     "edited"        to msg.edited_,
                     "deleted"       to msg.deleted_,
+                    "deletedForMe"  to (msg._id_ in hidden),
                     "reactions"     to reacts
                 )
             }
@@ -299,6 +307,34 @@ fun ngomaDeleteMessage(messageId: String, authorId: String): String {
         msg.isave()
         obj("ok" to true)
     } catch (_: Throwable) { error("DELETE_FAILED") }
+}
+
+/**
+ * « Supprimer pour moi » (RG-M11) : le message disparaît pour cet utilisateur seulement,
+ * l'autre participant le voit toujours. Possible sur ses messages comme sur ceux reçus.
+ */
+@JsExport
+@JsName("ngomaRemoveForMe")
+fun ngomaRemoveForMe(messageId: String, userId: String): String {
+    checkReady()?.let { return it }
+    return try {
+        val mid  = messageId.toLongOrNull() ?: return error("INVALID_ID")
+        val uid  = userId.toLongOrNull()    ?: return error("INVALID_ID")
+        val msg  = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
+        val cid  = n { msg.conversation_?._id_ } ?: return error("CONV_NOT_FOUND")
+        val isParticipant = all(ConversationMember.tms)
+            .any { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
+        if (!isParticipant) return error("NOT_PARTICIPANT")
+        // Déjà masqué : rien à faire
+        if (all(HiddenMessage.tms).any { n { it.message_?._id_ } == mid && n { it.user_?._id_ } == uid })
+            return obj("ok" to true)
+        val user = all(User.tms).firstOrNull { it._id_ == uid } ?: return error("USER_NOT_FOUND")
+        HiddenMessage().apply { message_ = msg; user_ = user }.isave()
+        obj("ok" to true)
+    } catch (e: Throwable) {
+        println("[NGoma] ngomaRemoveForMe : $e")
+        obj("error" to "HIDE_FAILED", "detail" to e.toString())
+    }
 }
 
 /**

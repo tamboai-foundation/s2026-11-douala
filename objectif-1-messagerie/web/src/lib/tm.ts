@@ -25,10 +25,11 @@ export type NGomaCore = {
   ngomaSetMuted(conversationId: string, userId: string, value: boolean): string
   ngomaSetArchived(conversationId: string, userId: string, value: boolean): string
   ngomaMarkRead(conversationId: string, userId: string): string
-  ngomaMessages(conversationId: string): string
+  ngomaMessages(conversationId: string, userId: string): string
   ngomaSend(conversationId: string, authorId: string, text: string, replyToId: string, attachment: string): string
   ngomaEditMessage(messageId: string, authorId: string, newText: string): string
   ngomaDeleteMessage(messageId: string, authorId: string): string
+  ngomaRemoveForMe(messageId: string, userId: string): string
   ngomaDeleteConversation(conversationId: string, userId: string): string
   ngomaReact(messageId: string, userId: string, emoji: string): string
 

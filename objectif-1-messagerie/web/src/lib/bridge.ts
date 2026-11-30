@@ -283,7 +283,7 @@ class MessagingBridgeCore implements MessagingBridge {
   private _loadMessages(conversationId: string): void {
     const c = getCore()
     if (!c) return
-    const raw = parseSoft<unknown[]>(c.ngomaMessages(conversationId))
+    const raw = parseSoft<unknown[]>(c.ngomaMessages(conversationId, this.currentUserId))
     const cid = Number(conversationId)
     this._messages.set(
       cid,
@@ -297,7 +297,7 @@ class MessagingBridgeCore implements MessagingBridge {
         attachment:     r.attachment ? (r.attachment as string) : undefined,
         edited:         Boolean(r.edited),
         deleted:        Boolean(r.deleted),
-        deletedForMe:   (r.deletedForIds as string ?? '').split(',').includes(this.currentUserId),
+        deletedForMe:   Boolean(r.deletedForMe),
         reactions:      parseReactions(r.reactions as string),
       }))
     )
@@ -352,9 +352,14 @@ class MessagingBridgeCore implements MessagingBridge {
     this.emit()
   }
 
-  /** « Supprimer pour moi » : hors conception v2 (ajout non prévu par les interfaces Foundation). */
-  removeForMe(_messageId: number): void {
-    console.warn('[NGoma] « Supprimer pour moi » n\'est pas prévu par la conception v2.')
+  /** « Supprimer pour moi » (RG-M11) : masque le message pour l'utilisateur connecté seulement. */
+  removeForMe(messageId: number): void {
+    const c = getCore()
+    if (!c) return
+    const raw = c.ngomaRemoveForMe(String(messageId), this.currentUserId)
+    if (raw.includes('"error"')) console.error('[NGoma] suppression pour moi refusée :', raw)
+    this._reloadAllMessages()
+    this.emit()
   }
 
   react(messageId: number, emoji: string): void {
