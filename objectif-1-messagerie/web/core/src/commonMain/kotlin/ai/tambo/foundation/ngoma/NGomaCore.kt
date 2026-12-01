@@ -7,6 +7,7 @@ import ai.tambo.foundation.ngoma.models.conversations.Conversation
 import ai.tambo.foundation.ngoma.models.conversations.ConversationMember
 import ai.tambo.foundation.ngoma.models.conversations.Message
 import ai.tambo.foundation.ngoma.models.conversations.Reaction
+import ai.tambo.foundation.ngoma.models.conversations.HiddenMessage
 import ai.tambo.foundation.ngoma.models.publications.Comment
 import ai.tambo.foundation.ngoma.models.publications.CommentLike
 import ai.tambo.foundation.ngoma.models.publications.Like
@@ -45,6 +46,7 @@ object NGomaTableInitializer : ITableInitializer {
         ConversationMember.tms.commit()
         Message.tms.commit()
         Reaction.tms.commit()
+        HiddenMessage.tms.commit()
         // Module publications (Media avant Post, Comment avant CommentLike)
         Media.tms.commit()
         Post.tms.commit()
@@ -57,7 +59,7 @@ object NGomaTableInitializer : ITableInitializer {
 object NGomaCore {
 
     // RG-T5 : incrémenter après toute modification de structure de modèle.
-    const val DB_VERSION = 8
+    const val DB_VERSION = 9
 
     var ready_ = false
         private set

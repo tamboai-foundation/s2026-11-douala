@@ -100,3 +100,18 @@ class Reaction : TModel<Reaction>() {
 
     companion object { val tms by lazy { Tms(Reaction::class) } }
 }
+
+// ---------------------------------------------------------------------------
+// HiddenMessage : message masqué pour un seul utilisateur, « Supprimer pour moi » (RG-M11)
+// ---------------------------------------------------------------------------
+
+class HiddenMessage : TModel<HiddenMessage>() {
+
+    var message = ModelField(Message::class)
+    var user    = ModelField(User::class)
+
+    @TMignore var message_ by message
+    @TMignore var user_    by user
+
+    companion object { val tms by lazy { Tms(HiddenMessage::class) } }
+}

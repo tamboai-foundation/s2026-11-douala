@@ -1,6 +1,6 @@
 ﻿==========================================================================================
 CONCEPTION DU SYSTÈME D'INFORMATION
-Objectif 1 · Application de messagerie et de partage de contenus (CRUD) · Tâche SI-M01 · Version 2, alignée sur les interfaces Foundation
+Objectif 1 · Application de messagerie et de partage de contenus (CRUD) · Tâche SI-M01 · Version 2.1 (mise à jour du 01/12/2026), alignée sur les interfaces Foundation
 ==========================================================================================
 
 
@@ -25,19 +25,19 @@ Hypothèses techniques
   - Le seul fichier côté interface que l'équipe complète est le point de branchement
     src/lib/bridge.ts (et le chargeur src/lib/tm.ts), comme l'indique le README de
     Foundation. Les écrans (src/components) et les fichiers types.ts et mock.ts ne sont
-    pas modifiés.
+    pas modifiés par l'équipe ; seul le team lead y apporte des changements (voir sections
+    8 et 9).
   - Les 4 emojis de réaction proposés par l'écran de conversation sont : 👍 ❤️ 😂 😮.
 
 
 Hors périmètre pour l'instant
 -----------------------------
   - Conversations de groupe : une conversation réunit exactement deux personnes.
-  - Photo de profil (l'écran affiche un avatar généré à partir du nom).
   - Chatbot.
   - Épinglage des messages (on épingle uniquement des conversations).
   - Publications audio (l'écran n'accepte que les photos et les vidéos).
-  - Photos et vidéos de plus de 500 Ko : sans serveur, le navigateur ne peut pas les
-    conserver (voir RG-F6).
+  - Photos, vidéos et pièces jointes de plus de 500 Ko : sans serveur, le navigateur ne
+    peut pas les conserver (voir RG-F6).
   - Temps réel et synchronisation avec un serveur.
 
 
@@ -48,13 +48,13 @@ Hors périmètre pour l'instant
 Le tableau indique, pour chaque écran, ce que l'utilisateur peut y faire et la fonction de
 l'interface (bridge) que l'écran appelle. C'est ce que notre SI doit permettre.
 
-  Écran                   | Ce qu'on y fait                                                                                                                                                                                                                                              | Fonctions appelées
-  ------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-------------------
-  Connexion / inscription | S'inscrire (nom, téléphone ou e-mail, mot de passe) ; se connecter (téléphone ou e-mail, mot de passe) ; la session est restaurée au démarrage                                                                                                               | AccountBridge : register, login, restoreSession
-  Messages                | Liste des conversations (recherche, filtres) ; ouvrir une conversation ; envoyer, répondre, modifier, supprimer un message ; réagir ; joindre un fichier ; épingler, mettre en sourdine, archiver une conversation ; supprimer une conversation de son côté  | MessagingBridge : conversations, lastMessage, messages, send, edit, remove, react, markRead, setPinned, setMuted, setArchived, deleteConversation, createConversation
-  Vidéos (fil)            | Voir les publications de tous, la plus récente en premier ; publier (photo ou vidéo facultative, et/ou légende) ; modifier la légende ou supprimer sa publication ; aimer ; commenter, répondre, modifier ou supprimer son commentaire, aimer un commentaire | VideoBridge : posts, publish, editPost, removePost, toggleLike, comments, addComment, editComment, removeComment, toggleCommentLike
-  Personnes               | Voir tous les utilisateurs ; rechercher par nom ou par description ; ouvrir le profil d'une personne (nom, description, date d'inscription, ses publications) ; « Écrire un message »                                                                        | AccountBridge : users, user ; VideoBridge : userPosts ; MessagingBridge : createConversation
-  Profil                  | Voir et modifier son nom et sa description ; voir ses publications (« Mes vidéos ») ; se déconnecter ; supprimer définitivement son compte (après confirmation)                                                                                              | AccountBridge : user, updateProfile, logout, deleteAccount ; VideoBridge : userPosts
+  Écran                   | Ce qu'on y fait                                                                                                                                                                                                                                                                                                                                                                                                                                    | Fonctions appelées
+  ------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-------------------
+  Connexion / inscription | S'inscrire (nom, téléphone ou e-mail, mot de passe) ; se connecter (téléphone ou e-mail, mot de passe) ; la session est restaurée au démarrage                                                                                                                                                                                                                                                                                                     | AccountBridge : register, login, restoreSession
+  Messages                | Liste des conversations (recherche, filtres) ; ouvrir une conversation ; envoyer, répondre, modifier, supprimer un message ; réagir ; « Supprimer pour moi » ou « pour tout le monde » ; joindre un fichier (aperçu avant envoi, puis affichage de l'image, de la vidéo, de l'audio ou d'une fiche fichier) ; épingler, mettre en sourdine, archiver une conversation ; supprimer une conversation de son côté ; un son signale un nouveau message | MessagingBridge : conversations, lastMessage, messages, send, edit, remove, removeForMe, react, markRead, setPinned, setMuted, setArchived, deleteConversation, createConversation
+  Vidéos (fil)            | Voir les publications de tous, la plus récente en premier ; publier (photo ou vidéo facultative, et/ou légende) ; modifier la légende ou supprimer sa publication ; aimer ; commenter, répondre, modifier ou supprimer son commentaire, aimer un commentaire                                                                                                                                                                                       | VideoBridge : posts, publish, editPost, removePost, toggleLike, comments, addComment, editComment, removeComment, toggleCommentLike
+  Personnes               | Voir tous les utilisateurs ; rechercher par nom ou par description ; ouvrir le profil d'une personne (nom, description, date d'inscription, ses publications) ; « Écrire un message »                                                                                                                                                                                                                                                              | AccountBridge : users, user ; VideoBridge : userPosts ; MessagingBridge : createConversation
+  Profil                  | Voir et modifier son nom, sa description et sa photo de profil ; voir ses publications (« Mes vidéos ») ; se déconnecter ; supprimer définitivement son compte (après confirmation)                                                                                                                                                                                                                                                                | AccountBridge : user, updateProfile, updateAvatar, logout, deleteAccount ; VideoBridge : userPosts
 
 
 
@@ -97,6 +97,7 @@ Module Gestion des utilisateurs
   bio          | Text (défaut "")    | Description du profil, facultative (« Parlez de vous en quelques mots »)
   joinedAt     | Time                | Date d'inscription (« Membre depuis le … »)
   deleted      | Bool (défaut false) | true = compte supprimé par son propriétaire
+  avatarUrl    | Text (défaut "")    | Photo de profil encodée en base64 (data URL) ; vide = avatar généré à partir du nom (ajout du team lead, PR #16)
 
 
 > Session
@@ -142,7 +143,7 @@ réglages propres à chaque personne.
   author       | → User              | Auteur
   text         | Text (défaut "")    | Contenu, sans limite de longueur
   replyTo      | → Message (0..1)    | Message auquel celui-ci répond
-  attachment   | Text (défaut "")    | Nom du fichier joint (l'écran transmet uniquement le nom du fichier)
+  attachment   | Text (défaut "")    | Pièce jointe en JSON : { url, name, type, size }. url contient le contenu du fichier encodé en base64 (data URL), 500 Ko maximum (RG-M4)
   edited       | Bool (défaut false) | Le message a été modifié
   deleted      | Bool (défaut false) | Le message a été supprimé (suppression douce)
   sentAt       | Time                | Date d'envoi
@@ -154,6 +155,16 @@ réglages propres à chaque personne.
   message  | → Message | Message concerné
   user     | → User    | Auteur de la réaction
   emoji    | Text      | Une valeur parmi 👍 ❤️ 😂 😮
+
+
+> HiddenMessage (message supprimé pour moi)
+Une ligne par message qu'un utilisateur a supprimé de son côté seulement (« Supprimer pour
+moi »). Le message reste visible pour l'autre participant.
+
+  Attribut | Type      | Description
+  ---------+-----------+------------
+  message  | → Message | Message masqué
+  user     | → User    | Utilisateur pour qui le message est masqué
 
 
 Module Publications et interactions
@@ -247,6 +258,8 @@ Module Conversations et messages
   Message      | 0..1    | est cité en réponse par | 0..*    | Message            | replyTo (Message)
   Message      | 1       | reçoit                  | 0..*    | Reaction           | message (Reaction)
   User         | 1       | pose                    | 0..*    | Reaction           | user (Reaction)
+  Message      | 1       | est masqué via          | 0..*    | HiddenMessage      | message (HiddenMessage)
+  User         | 1       | masque via              | 0..*    | HiddenMessage      | user (HiddenMessage)
 
 
 Module Publications et interactions
@@ -272,7 +285,8 @@ Schéma d'ensemble
     Conversation (1) ──(0..*) Message (0..*) ──(1) User [auteur]
     Message
      ├── replyTo ──(0..1)──> Message
-     └── (1) ──(0..*) Reaction (0..*) ──(1) User
+     ├── (1) ──(0..*) Reaction      (0..*) ──(1) User
+     └── (1) ──(0..*) HiddenMessage (0..*) ──(1) User  [supprimé pour moi]
     
     User (1) ──(0..*) Post
     Post
@@ -325,6 +339,10 @@ RG-U12  Suppression du compte : elle est définitive et demandée après confirm
         et l'identifiant redevient disponible. Ses publications sont supprimées selon RG-P7 ; ses
         messages restent dans les conversations des autres pour ne pas casser leur historique.
         [Code]
+RG-U13  Photo de profil : facultative, choisie dans l'écran Profil et enregistrée en
+        base64 dans avatarUrl. Elle s'affiche partout où apparaît l'avatar de l'utilisateur. À
+        ajouter : une limite de 500 Ko comme pour les médias (RG-F6), et la recherche de la photo
+        par identifiant plutôt que par nom. [Code]
 
 
 Conversations
@@ -364,8 +382,11 @@ RG-M2   Un message n'est pas vide : il contient du texte, une pièce jointe, ou 
         Le texte n'a pas de limite de longueur. [Code]
 RG-M3   L'auteur d'un message doit être l'un des deux participants de la conversation.
         [Code]
-RG-M4   Un message a au plus 1 pièce jointe ; on enregistre son nom de fichier. [TModeler
-        (un seul champ) + Code]
+RG-M4   Un message a au plus 1 pièce jointe (image, vidéo, audio ou document), de 500 Ko
+        maximum. On enregistre son nom, son type, sa taille et son contenu encodé en base64, pour
+        qu'elle reste visible après un rafraîchissement et chez le destinataire. Au-delà de 500
+        Ko, l'envoi est refusé et un message est affiché dans la console. [TModeler (un seul
+        champ) + Code]
 RG-M5   Seul l'auteur peut modifier son message ; la modification passe edited à true.
         Elle porte uniquement sur le texte : la pièce jointe ne peut pas être remplacée (l'écran
         ne le permet pas). Pour changer de fichier, on supprime le message et on en envoie un
@@ -378,8 +399,12 @@ RG-M8   Un message ne peut répondre qu'à un message de la même conversation. 
 RG-M9   L'envoi d'un message met à jour lastMessageAt de la conversation et ajoute 1 au
         compteur unread de l'autre participant. Ouvrir la conversation remet son propre compteur à
         0 et met à jour lastReadAt. [Code]
-RG-M10  Une conversation en sourdine continue de compter les messages non lus, mais ne
-        déclenche pas de notification. [Code]
+RG-M10  Un nouveau message reçu déclenche un son, sauf si sa conversation est en sourdine.
+        Une conversation en sourdine continue de compter les messages non lus. [Code]
+RG-M11  « Supprimer pour moi » : tout participant peut masquer un message de son côté
+        seulement, qu'il en soit l'auteur ou non. Une ligne HiddenMessage est créée ; l'autre
+        participant voit toujours le message. « Supprimer pour tout le monde » reste réservé à
+        l'auteur (RG-M6). [Code]
 
 
 Réactions aux messages
@@ -474,28 +499,33 @@ RG-T4   Les filtres et les tris sont faits dans la requête TModeler, jamais en 
 RG-T5   Les accès aux données passent par TGate.data { … } avec save(), delete(), build()
         ; jamais par les fonctions internes isave(), idelete(), ibuild(). [Code]
 RG-T6   La base locale est nommée nom-DB_VERSION. Après toute modification de la structure
-        d'un modèle, incrémenter DB_VERSION dans NGomaCore.kt. [Code]
+        d'un modèle, incrémenter DB_VERSION dans NGomaCore.kt (valeur actuelle : 9). Deux branches
+        qui changent les modèles en même temps doivent se mettre d'accord sur le numéro. [Code]
 
 
 
 7. CHANGEMENTS PAR RAPPORT À LA VERSION 1
 =========================================
 
-  Élément                           | Version 1                                      | Version 2 (interfaces Foundation)
-  ----------------------------------+------------------------------------------------+----------------------------------
-  Identifiant de connexion          | phone (téléphone)                              | identifier : téléphone ou e-mail
-  Description du profil             | Hors périmètre                                 | bio, modifiable dans l'écran Profil
-  Date d'inscription                | createdAt                                      | joinedAt, affichée sur le profil
-  Gestion du compte                 | Désactivation / réactivation (active)          | Suppression définitive (deleted + effacement des données)
-  Recherche de personnes            | Par nom ou téléphone, sans soi-même            | Par nom ou description, soi-même inclus « (vous) »
-  Pièce jointe d'un message         | → Media                                        | Nom du fichier (Text), comme l'écran le transmet
-  Type de publication               | Champ type : image, audio, video, legende      | Déduit du média : photo, vidéo ou légende seule ; plus d'audio
-  Likes sur les publications        | Jusqu'à 4 (un par emoji) + compteur likesCount | Un seul « J'aime » par utilisateur ; nombre calculé
-  Réponses aux commentaires         | Entité Reply séparée                           | Comment avec un parent (une seule entité)
-  Commentaires                      | Ni modification ni suppression                 | Modification, suppression douce et likes de commentaires (CommentLike)
-  Fil des publications              | Hors périmètre                                 | Fil de toutes les publications, la plus récente en premier
-  Photos et vidéos des publications | Référence du fichier, vidéo de 100 Mo maximum  | Contenu enregistré dans Media.dataUrl, 500 Ko maximum (RG-F3, RG-F6)
-  Suppression d'une conversation    | Non prévue                                     | Suppression de son côté seulement (hidden), réapparition si l'autre écrit (RG-C10)
+  Élément                              | Version 1                                      | Version 2 (interfaces Foundation)
+  -------------------------------------+------------------------------------------------+----------------------------------
+  Identifiant de connexion             | phone (téléphone)                              | identifier : téléphone ou e-mail
+  Description du profil                | Hors périmètre                                 | bio, modifiable dans l'écran Profil
+  Date d'inscription                   | createdAt                                      | joinedAt, affichée sur le profil
+  Gestion du compte                    | Désactivation / réactivation (active)          | Suppression définitive (deleted + effacement des données)
+  Recherche de personnes               | Par nom ou téléphone, sans soi-même            | Par nom ou description, soi-même inclus « (vous) »
+  Pièce jointe d'un message            | → Media                                        | Nom du fichier (Text), comme l'écran le transmet
+  Type de publication                  | Champ type : image, audio, video, legende      | Déduit du média : photo, vidéo ou légende seule ; plus d'audio
+  Likes sur les publications           | Jusqu'à 4 (un par emoji) + compteur likesCount | Un seul « J'aime » par utilisateur ; nombre calculé
+  Réponses aux commentaires            | Entité Reply séparée                           | Comment avec un parent (une seule entité)
+  Commentaires                         | Ni modification ni suppression                 | Modification, suppression douce et likes de commentaires (CommentLike)
+  Fil des publications                 | Hors périmètre                                 | Fil de toutes les publications, la plus récente en premier
+  Photos et vidéos des publications    | Référence du fichier, vidéo de 100 Mo maximum  | Contenu enregistré dans Media.dataUrl, 500 Ko maximum (RG-F3, RG-F6)
+  Suppression d'une conversation       | Non prévue                                     | Suppression de son côté seulement (hidden), réapparition si l'autre écrit (RG-C10)
+  Photo de profil (v2.1)               | Hors périmètre                                 | User.avatarUrl en base64 (RG-U13)
+  Pièce jointe d'un message (v2.1)     | Nom du fichier seulement                       | Nom, type, taille et contenu en base64, 500 Ko maximum (RG-M4)
+  Supprimer un message pour moi (v2.1) | Hors conception                                | Entité HiddenMessage (RG-M11)
+  Son de notification (v2.1)           | Non prévu                                      | Son à la réception, sauf conversation en sourdine (RG-M10)
 
 
 
@@ -513,19 +543,73 @@ RG-T6   La base locale est nommée nom-DB_VERSION. Après toute modification de 
     createConversation avec le nom de la personne. Deux utilisateurs peuvent avoir le même
     nom : à faire préciser par Foundation (identifiant de l'utilisateur plutôt que son
     nom).
-  - Modifications des fichiers Foundation : le commit 5142c9f du team lead modifie des
-    fichiers fournis par Foundation (App.tsx, Auth.tsx, Home.tsx, ConversationView.tsx,
-    types.ts, mock.ts) et ajoute des fonctions absentes des interfaces Foundation
-    d'origine. L'équipe garde la suppression d'une conversation de son côté (RG-C10). «
-    Supprimer un message pour moi » reste hors conception tant qu'il n'est pas validé par
-    Foundation.
+  - Modifications des fichiers Foundation : les commits du team lead (5142c9f, puis
+    52c1db0 de la PR #16) modifient des fichiers fournis par Foundation (App.tsx,
+    Home.tsx, ConversationView.tsx, Profile.tsx, People.tsx, VideoFeed.tsx, types.ts,
+    mock.ts). L'équipe s'appuie sur ces écrans sans les modifier.
+  - Filtres de la liste des conversations (Home.tsx) : « Toutes » masque les conversations
+    archivées et « Non lues » exclut aussi les archivées. À décider : « Toutes » doit-il
+    tout afficher, archivées comprises ? La correction se fait dans l'écran (une ligne à
+    supprimer).
+  - Photo de profil : l'écran retrouve la photo d'une conversation par le nom de la
+    personne (u.name === conv.title) ; deux personnes du même nom auraient la même photo.
+    Il faudrait passer par l'identifiant. La photo n'a pas non plus de limite de taille.
+  - Dépôt Git : le commit 52c1db0 supprime .gitignore, .github/CODEOWNERS et le modèle de
+    pull request, et ajoute des fichiers générés (caches .gradle, build src/core,
+    tsconfig.tsbuildinfo). Il faut remettre .gitignore et les fichiers .github, et retirer
+    les fichiers générés du dépôt.
   - Effets de la suppression d'un compte (RG-U12) : proposition de l'équipe, l'écran
     indique seulement « Supprimer définitivement votre compte ».
 
 
 
-9. MODÈLES TMODELER (KOTLIN)
+9. CORRECTIONS DU 01/12/2026
 ============================
+
+Après la PR #16 du team lead (pièces jointes, photo de profil, son de notification), trois
+fonctionnalités ont été vérifiées et corrigées. Toutes les corrections sont faites dans le
+core Kotlin et dans bridge.ts : aucun écran n'a été modifié.
+
+  Fonctionnalité                        | Problème constaté                                                                                                                                    | Cause                                                                                                                                                                                                                    | Correction
+  --------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------
+  Pièces jointes dans les conversations | Le média s'affiche chez l'expéditeur, mais disparaît après un rafraîchissement (F5) et n'apparaît pas chez le destinataire dans un autre navigateur. | L'écran enregistre une adresse blob: (URL.createObjectURL). Cette adresse est temporaire : elle n'existe que tant que l'onglet qui a choisi le fichier reste ouvert. Le contenu du fichier n'était jamais enregistré.    | Dans bridge.ts (send) : si la pièce jointe est une adresse blob:, le bridge lit le fichier, le convertit en base64 (data URL) et enregistre ce contenu à la place de l'adresse. Limite de 500 Ko (RG-M4, RG-F6) ; au-delà, l'envoi est refusé avec un message dans la console.
+  Supprimer pour moi                    | Le bouton « Supprimer pour moi » ne fait rien.                                                                                                       | bridge.ts lisait un champ deletedForIds que le core ne renvoie pas, et removeForMe se contentait d'un avertissement dans la console. Aucun modèle ne permettait de mémoriser un message masqué pour un seul utilisateur. | Nouvelle entité HiddenMessage (message, user) et nouvelle fonction du core ngomaRemoveForMe(messageId, userId). ngomaMessages reçoit l'utilisateur et renvoie deletedForMe ; l'écran masquait déjà les messages qui ont ce champ à true (RG-M11).
+  Mettre en sourdine                    | Un message reçu dans une conversation en sourdine fait quand même sonner.                                                                            | Le son se déclenchait dès qu'au moins une conversation, n'importe laquelle, n'était pas en sourdine, au lieu de regarder la conversation qui avait reçu le message.                                                      | Dans bridge.ts : le nombre de messages reçus est suivi par conversation ; le son ne se déclenche que si une conversation qui n'est pas en sourdine a reçu un nouveau message (RG-M10).
+
+
+Autres changements techniques
+-----------------------------
+  - DB_VERSION passe de 8 à 9 : le team lead avait déjà pris 8 pour la photo de profil, et
+    HiddenMessage est une nouvelle table. La base locale repart de zéro : il faut recréer
+    les comptes de test.
+  - La branche objectif-1/wilfried a été rebasée sur develop (après la PR #16). Le conflit
+    dans bridge.ts (lecture de deletedForMe) a été résolu en gardant le champ renvoyé par
+    le core.
+  - Les fichiers de build du core (src/core) ont été régénérés : comme le team lead les a
+    ajoutés au dépôt, une version ancienne n'aurait pas la fonction ngomaRemoveForMe et
+    l'application planterait chez ceux qui ne reconstruisent pas le core.
+  - Les erreurs d'envoi renvoyées par le core sont maintenant affichées dans la console
+    ([NGoma] envoi refusé).
+
+
+Comment vérifier
+----------------
+  - Construire le core (gradlew :wasmJsBrowserProductionLibraryDistribution), puis npm run
+    sync:core, npm run build et npm run preview ; tester avec deux comptes, si possible
+    dans deux navigateurs.
+  - Envoyer une image de moins de 500 Ko, puis rafraîchir la page : l'image reste visible
+    chez l'expéditeur et chez le destinataire.
+  - Envoyer un fichier de plus de 500 Ko : l'envoi est refusé et un message apparaît dans
+    la console.
+  - Mettre une conversation en sourdine et y faire écrire l'autre personne : pas de son ;
+    dans une autre conversation, le son joue.
+  - « Supprimer pour moi » sur un message reçu : il disparaît chez soi et reste chez
+    l'autre.
+
+
+
+10. MODÈLES TMODELER (KOTLIN)
+=============================
 
 Une classe par fichier, chaque fichier commençant par son package et les imports utilisés
 parmi ceux-ci :
@@ -549,6 +633,7 @@ parmi ceux-ci :
         var bio          = TextField().default("")
         var joinedAt     = TimeField()
         var deleted      = BoolField().default(false)
+        var avatarUrl    = TextField().default("")   // photo de profil en base64
     
         @TMignore var name_         by name
         @TMignore var identifier_   by identifier
@@ -556,6 +641,7 @@ parmi ceux-ci :
         @TMignore var bio_          by bio
         @TMignore var joinedAt_     by joinedAt
         @TMignore var deleted_      by deleted
+        @TMignore var avatarUrl_    by avatarUrl
     
         companion object { val tms by lazy { Tms(User::class) } }
     }
@@ -609,7 +695,7 @@ parmi ceux-ci :
         var author       = ModelField(User::class)
         var text         = TextField().default("")
         var replyTo      = ModelField(Message::class)
-        var attachment   = TextField().default("")   // nom du fichier joint
+        var attachment   = TextField().default("")   // JSON { url (base64), name, type, size }
         var edited       = BoolField().default(false)
         var deleted      = BoolField().default(false)
         var sentAt       = TimeField()
@@ -636,6 +722,16 @@ parmi ceux-ci :
         @TMignore var emoji_   by emoji
     
         companion object { val tms by lazy { Tms(Reaction::class) } }
+    }
+    
+    class HiddenMessage : TModel<HiddenMessage>() {
+        var message = ModelField(Message::class)
+        var user    = ModelField(User::class)
+    
+        @TMignore var message_ by message
+        @TMignore var user_    by user
+    
+        companion object { val tms by lazy { Tms(HiddenMessage::class) } }
     }
 
 
