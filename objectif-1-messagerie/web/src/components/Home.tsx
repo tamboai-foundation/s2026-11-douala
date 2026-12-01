@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { accountBridge } from '../lib/bridge'
 import type { Conversation, Message, MessagingBridge, User } from '../lib/bridge'
 import ConversationView from './ConversationView'
 import NewConversationDialog from './NewConversationDialog'
@@ -17,7 +18,17 @@ export function useBridge<T>(bridge: { subscribe(listener: () => void): () => vo
 export const hour = (t: number) =>
   new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
 
-export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
+export function Avatar({ name, avatarUrl, size = 44 }: { name: string; avatarUrl?: string; size?: number }) {
+  if (avatarUrl) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={name}
+        className="rounded-full object-cover shrink-0"
+        style={{ width: size, height: size }}
+      />
+    )
+  }
   return (
     <div
       className="rounded-full bg-brand-100 text-brand-dark font-bold flex items-center justify-center shrink-0"
@@ -42,6 +53,8 @@ export default function Home({
   onChatOpened?: () => void
 }) {
   const convs = useBridge(bridge, () => bridge.conversations())
+  // Relire l'utilisateur connecté en temps réel pour avoir l'avatar à jour
+  const me = useBridge(accountBridge, () => accountBridge.user(user.id)) ?? user
   const [selected, setSelected] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Toutes')
@@ -113,7 +126,7 @@ export default function Home({
     <div className="h-full flex bg-page">
       <aside className="w-[360px] shrink-0 bg-white border-r border-hairline flex flex-col">
         <div className="flex items-center gap-3 p-4">
-          <Avatar name={user.name} size={36} />
+          <Avatar name={me.name} avatarUrl={me.avatarUrl} size={36} />
           <h2 className="font-extrabold text-xl flex-1">Messages</h2>
           <button className="text-sm font-semibold text-brand" onClick={newConversation}>
             + Nouveau
@@ -194,6 +207,7 @@ function Row({
   active: boolean
   onClick: () => void
 }) {
+  const avatarUrl = accountBridge.users().find((u) => u.name === c.title)?.avatarUrl
   return (
     <button
       onClick={onClick}
@@ -201,7 +215,7 @@ function Row({
         active ? 'bg-brand-50' : 'hover:bg-page'
       }`}
     >
-      <Avatar name={c.title} />
+      <Avatar name={c.title} avatarUrl={avatarUrl} />
       <div className="flex-1 min-w-0">
         <div className="flex items-center">
           <span className="font-semibold truncate flex-1">

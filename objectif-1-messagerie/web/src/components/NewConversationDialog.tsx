@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getCore } from '../lib/tm'
 import { Avatar } from './Home'
 
-type Contact = { id: string; name: string; phone: string }
+type Contact = { id: string; name: string; phone: string; avatarUrl?: string }
 
 interface Props {
   currentUserId: string
@@ -114,7 +114,7 @@ export default function NewConversationDialog({ currentUserId, onSelect, onClose
               onClick={() => handleSelect(contact.phone)}
               className="w-full flex items-center gap-3 px-5 py-3 text-left hover:bg-page transition-colors border-b border-hairline last:border-b-0"
             >
-              <Avatar name={contact.name} size={40} />
+              <Avatar name={contact.name} avatarUrl={contact.avatarUrl} size={40} />
               <div className="flex-1 min-w-0">
                 <p className="font-semibold text-[15px] truncate">{contact.name}</p>
                 <p className="text-sm text-secondary truncate">{contact.phone}</p>

@@ -1,4 +1,4 @@
-export type User = { id: number; name: string; bio?: string; joinedAt?: number }
+export type User = { id: number; name: string; bio?: string; joinedAt?: number; avatarUrl?: string }
 
 export type Message = {
   id: number
@@ -34,6 +34,7 @@ export interface AccountBridge {
   users(query?: string): User[]
   user(id: number): User | undefined
   updateProfile(patch: { name?: string; bio?: string }): void
+  updateAvatar(dataUrl: string): void
   deleteAccount(): Promise<void>
 }
 

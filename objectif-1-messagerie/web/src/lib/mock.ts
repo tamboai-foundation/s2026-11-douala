@@ -60,6 +60,12 @@ export class AccountBridgeMock implements AccountBridge {
     localStorage.setItem(SESSION_KEY, JSON.stringify(this.me))
     this.emit()
   }
+  updateAvatar(dataUrl: string) {
+    if (!this.me) return
+    this.me = { ...this.me, avatarUrl: dataUrl }
+    localStorage.setItem(SESSION_KEY, JSON.stringify(this.me))
+    this.emit()
+  }
   async deleteAccount() {
     await this.logout()
     this.emit()

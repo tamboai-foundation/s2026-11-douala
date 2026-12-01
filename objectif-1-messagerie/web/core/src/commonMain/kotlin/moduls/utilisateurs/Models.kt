@@ -9,17 +9,18 @@ import ai.tambo.tmodeler.model.TMignore
 import ai.tambo.tmodeler.ms.Tms
 
 // ---------------------------------------------------------------------------
-// User : RG-U1 à RG-U12
+// User : RG-U1 a RG-U12
 // ---------------------------------------------------------------------------
 
 class User : TModel<User>() {
 
     var name         = TextField().default("")
-    var identifier   = TextField().default("").unique()   // téléphone ou e-mail (RG-U2)
+    var identifier   = TextField().default("").unique()   // telephone ou e-mail (RG-U2)
     var passwordHash = TextField().default("")            // empreinte du mot de passe (RG-U4)
     var bio          = TextField().default("")            // description du profil (RG-U9)
-    var joinedAt     = TimeField()                        // « Membre depuis le … » (RG-U7)
-    var deleted      = BoolField().default(false)         // compte supprimé (RG-U12)
+    var joinedAt     = TimeField()                        // date d'inscription (RG-U7)
+    var deleted      = BoolField().default(false)         // compte supprime (RG-U12)
+    var avatarUrl    = TextField().default("")            // photo de profil en base64
 
     @TMignore var name_         by name
     @TMignore var identifier_   by identifier
@@ -27,12 +28,13 @@ class User : TModel<User>() {
     @TMignore var bio_          by bio
     @TMignore var joinedAt_     by joinedAt
     @TMignore var deleted_      by deleted
+    @TMignore var avatarUrl_    by avatarUrl
 
     companion object { val tms by lazy { Tms(User::class) } }
 }
 
 // ---------------------------------------------------------------------------
-// Session : utilisateur connecté sur ce navigateur (RG-U6)
+// Session : utilisateur connecte sur ce navigateur (RG-U6)
 // ---------------------------------------------------------------------------
 
 class Session : TModel<Session>() {

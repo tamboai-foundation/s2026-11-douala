@@ -1,5 +1,6 @@
+import { accountBridge, ME, type Conversation, type Message, type MessagingBridge } from '../lib/bridge'
+import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
-import { ME, type Conversation, type Message, type MessagingBridge } from '../lib/bridge'
 import { Avatar, hour, useBridge } from './Home'
 import {
   PencilIcon, TrashIcon, ReplyIcon, EyeOffIcon, UsersIcon,
@@ -84,6 +85,50 @@ function DeleteMessageDialog({
   )
 }
 
+/** Affiche une pièce jointe inline selon son type MIME. */
+function renderAttachment(raw: string, mine: boolean) {
+  let url = raw, name = 'Fichier', mime = '', size = 0
+  try {
+    const p = JSON.parse(raw) as { url: string; name: string; type: string; size: number }
+    url = p.url; name = p.name; mime = p.type; size = p.size
+  } catch { url = raw }
+
+  const sizeLabel = size > 1_048_576 ? `${(size / 1_048_576).toFixed(1)} Mo` : `${(size / 1024).toFixed(0)} Ko`
+  const isImage = mime.startsWith('image/')
+  const isVideo = mime.startsWith('video/')
+  const isAudio = mime.startsWith('audio/')
+
+  if (isImage) return (
+    <a href={url} download={name} className="block mb-1">
+      <img src={url} alt={name} className="max-w-[240px] max-h-[300px] rounded-xl object-cover" />
+    </a>
+  )
+  if (isVideo) return (
+    <div className="mb-1 max-w-[260px]">
+      <video src={url} controls className="rounded-xl w-full max-h-[220px]" />
+    </div>
+  )
+  if (isAudio) return (
+    <div className="mb-1 max-w-[260px]">
+      <audio src={url} controls className="w-full" />
+    </div>
+  )
+  const ext = name.split('.').pop()?.toUpperCase() ?? 'FILE'
+  const colors: Record<string, string> = { PDF: 'bg-red-100 text-red-700', DOC: 'bg-blue-100 text-blue-700', DOCX: 'bg-blue-100 text-blue-700', XLS: 'bg-green-100 text-green-700', XLSX: 'bg-green-100 text-green-700', ZIP: 'bg-yellow-100 text-yellow-700' }
+  return (
+    <a href={url} download={name} className={`flex items-center gap-3 mb-1 px-3 py-2.5 rounded-xl max-w-[260px] hover:opacity-80 ${mine ? 'bg-white/15' : 'bg-muted'}`}>
+      <span className={`shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-[11px] font-extrabold ${colors[ext] ?? 'bg-muted text-secondary'}`}>{ext}</span>
+      <div className="flex-1 min-w-0">
+        <p className={`text-sm font-semibold truncate ${mine ? 'text-white' : 'text-ink'}`}>{name}</p>
+        <p className={`text-xs ${mine ? 'text-white/60' : 'text-secondary'}`}>{sizeLabel}</p>
+      </div>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className={mine ? 'text-white/70' : 'text-secondary'}>
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+    </a>
+  )
+}
+
 export default function ConversationView({
   conv,
   bridge,
@@ -96,6 +141,7 @@ export default function ConversationView({
   const messages = useBridge(bridge, () =>
     bridge.messages(conv.id).filter((m) => !m.deletedForMe)
   )
+  const interlocutorAvatarUrl = accountBridge.users().find((u) => u.name === conv.title)?.avatarUrl
   const [input, setInput]       = useState('')
   const [replyTo, setReplyTo]   = useState<Message | null>(null)
   const [editing, setEditing]   = useState<Message | null>(null)
@@ -103,6 +149,7 @@ export default function ConversationView({
   const [headerMenu, setHeaderMenu] = useState(false)
   const [deleteMsg, setDeleteMsg]   = useState<Message | null>(null)
   const [confirmDelConv, setConfirmDelConv] = useState(false)
+  const [attachPreview, setAttachPreview] = useState<{ file: File; url: string } | null>(null)
   const endRef  = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -113,9 +160,16 @@ export default function ConversationView({
 
   function submit() {
     const text = input.trim()
-    if (!text) return
-    if (editing) bridge.edit(editing.id, text)
-    else bridge.send(conv.id, text, { replyToId: replyTo?.id })
+    if (!text && !attachPreview) return
+    if (editing) {
+      bridge.edit(editing.id, text)
+    } else {
+      const attachmentJson = attachPreview
+        ? JSON.stringify({ url: attachPreview.url, name: attachPreview.file.name, type: attachPreview.file.type, size: attachPreview.file.size })
+        : undefined
+      bridge.send(conv.id, text, { replyToId: replyTo?.id, attachment: attachmentJson })
+    }
+    setAttachPreview(null)
     setInput('')
     setReplyTo(null)
     setEditing(null)
@@ -132,7 +186,7 @@ export default function ConversationView({
     <div className="h-full flex flex-col">
       {/* Header */}
       <header className="flex items-center gap-3 bg-white border-b border-hairline px-4 py-2.5 relative">
-        <Avatar name={conv.title} size={40} />
+        <Avatar name={conv.title} avatarUrl={interlocutorAvatarUrl} size={40} />
         <h2 className="font-bold text-[17px] flex-1">{conv.title}</h2>
         <button
           className="p-2 rounded-full hover:bg-muted transition-colors"
@@ -198,9 +252,7 @@ export default function ConversationView({
                     <span className="italic opacity-60 text-sm">Message supprimé</span>
                   ) : (
                     <>
-                      {m.attachment && (
-                        <p className="text-sm font-semibold mb-1">📎 {m.attachment}</p>
-                      )}
+                      {m.attachment && renderAttachment(m.attachment, mine)}
                       {m.text && (
                         <p className="whitespace-pre-wrap break-words">{m.text}</p>
                       )}
@@ -285,43 +337,55 @@ export default function ConversationView({
       )}
 
       {/* Zone de saisie */}
-      <footer className="flex items-center gap-2 bg-white border-t border-hairline p-3">
-        <input
-          ref={fileRef}
-          type="file"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            if (f) bridge.send(conv.id, '', { attachment: f.name })
-            e.target.value = ''
-          }}
-        />
-        <button
-          className="p-2 rounded-full text-secondary hover:bg-muted transition-colors"
-          title="Joindre un fichier"
-          onClick={() => fileRef.current?.click()}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
-          </svg>
-        </button>
-        <input
-          className="flex-1 rounded-full bg-muted px-4 py-2.5 text-sm outline-none"
-          placeholder="Message"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && submit()}
-        />
-        <button
-          onClick={submit}
-          className="w-10 h-10 rounded-full bg-brand hover:bg-brand-dark text-white flex items-center justify-center transition-colors"
-        >
-          {editing ? <CheckIcon size={18} /> : (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+      <footer className="flex flex-col bg-white border-t border-hairline">
+        {/* Preview fichier sélectionné */}
+        {attachPreview && (
+          <div className="flex items-center gap-3 px-4 py-2 border-b border-hairline bg-brand-50">
+            {attachPreview.file.type.startsWith('image/') ? (
+              <img src={attachPreview.url} alt="" className="h-14 w-14 rounded-lg object-cover shrink-0" />
+            ) : attachPreview.file.type.startsWith('video/') ? (
+              <video src={attachPreview.url} className="h-14 w-14 rounded-lg object-cover shrink-0" muted />
+            ) : (
+              <div className="h-14 w-14 rounded-lg bg-muted flex items-center justify-center shrink-0 text-xs font-bold text-secondary">
+                {attachPreview.file.name.split('.').pop()?.toUpperCase()}
+              </div>
+            )}
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold truncate">{attachPreview.file.name}</p>
+              <p className="text-xs text-secondary">{(attachPreview.file.size / 1024).toFixed(0)} Ko</p>
+            </div>
+            <button onClick={() => { URL.revokeObjectURL(attachPreview.url); setAttachPreview(null) }} className="p-1.5 rounded-full hover:bg-hairline text-secondary">
+              <XCircleIcon size={16} />
+            </button>
+          </div>
+        )}
+        <div className="flex items-center gap-2 p-3">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (!f) return
+              setAttachPreview({ file: f, url: URL.createObjectURL(f) })
+              e.target.value = ''
+            }}
+          />
+          <button className="p-2 rounded-full text-secondary hover:bg-muted transition-colors" title="Joindre un fichier" onClick={() => fileRef.current?.click()}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
             </svg>
-          )}
-        </button>
+          </button>
+          <input className="flex-1 rounded-full bg-muted px-4 py-2.5 text-sm outline-none" placeholder="Message" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
+          <button onClick={submit} disabled={!input.trim() && !attachPreview} className="w-10 h-10 rounded-full bg-brand hover:bg-brand-dark text-white flex items-center justify-center transition-colors disabled:opacity-50">
+            {editing ? <CheckIcon size={18} /> : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+              </svg>
+            )}
+          </button>
+        </div>
       </footer>
     </div>
 
