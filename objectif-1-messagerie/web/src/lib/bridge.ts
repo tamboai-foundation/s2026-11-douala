@@ -48,10 +48,11 @@ function report(raw: string, action: string): boolean {
 
 function toUser(r: any): User {
   return {
-    id:       swapMe(Number(r.id)),
-    name:     r.name as string,
-    bio:      (r.bio as string) ?? '',
-    joinedAt: r.joinedAt ? parseDate(r.joinedAt as string) : undefined,
+    id:        swapMe(Number(r.id)),
+    name:      r.name as string,
+    bio:       (r.bio as string) ?? '',
+    joinedAt:  r.joinedAt ? parseDate(r.joinedAt as string) : undefined,
+    avatarUrl: (r.avatarUrl as string) || undefined,
   }
 }
 
@@ -176,6 +177,15 @@ class AccountBridgeCore implements AccountBridge {
     this.poller.emit()
   }
 
+  /** Met à jour la photo de profil (base64). */
+  updateAvatar(dataUrl: string): void {
+    const c = getCore()
+    if (!c) return this.usersMock.updateAvatar(dataUrl)
+    if (currentUserId == null) return
+    report(c.ngomaUpdateAvatar(String(currentUserId), dataUrl), 'mise à jour photo')
+    this.poller.emit()
+  }
+
   /** Supprime définitivement le compte de l'utilisateur connecté (RG-U12), puis ferme la session. */
   async deleteAccount(): Promise<void> {
     const c = getCore()
@@ -193,20 +203,42 @@ class AccountBridgeCore implements AccountBridge {
 
 class MessagingBridgeCore implements MessagingBridge {
 
-  private listeners  = new Set<() => void>()
+  private listeners      = new Set<() => void>()
+  private soundListeners = new Set<() => void>()
   private currentUserId: string
   private _conversations: Conversation[] = []
   private _messages: Map<number, Message[]> = new Map()
   private _pollTimer: ReturnType<typeof setInterval> | null = null
+  private _knownReceivedCount = 0
 
   constructor(userId: string) {
     this.currentUserId = userId
     this.reload()
-    // Polling 5 s — simule les notifications en mode offline
+    this._knownReceivedCount = this._countReceived()
+    // Polling 2s — ne s'arrête jamais tant que le bridge est actif
     this._pollTimer = setInterval(() => {
+      const prevConvCount = this._conversations.length
+      const prevReceived  = this._knownReceivedCount
       this.reload()
+      const nextReceived  = this._countReceived()
+      const nextConvCount = this._conversations.length
+      this._knownReceivedCount = nextReceived
+      if (nextReceived > prevReceived || nextConvCount > prevConvCount) {
+        const hasUnmuted = this._conversations.some((c) => !c.muted)
+        if (hasUnmuted) this.emitSound()
+      }
       this.emit()
-    }, 5000)
+    }, 2000)
+  }
+
+  private _countReceived(): number {
+    let count = 0
+    for (const msgs of this._messages.values()) {
+      for (const m of msgs) {
+        if (String(m.authorId) !== this.currentUserId && !m.deleted) count++
+      }
+    }
+    return count
   }
 
   // ---------------------------------------------------------------------------
@@ -215,16 +247,21 @@ class MessagingBridgeCore implements MessagingBridge {
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-      if (this.listeners.size === 0 && this._pollTimer !== null) {
-        clearInterval(this._pollTimer)
-        this._pollTimer = null
-      }
-    }
+    // Ne jamais arrêter le polling ici — destroy() s'en charge à la déconnexion
+    return () => { this.listeners.delete(listener) }
+  }
+
+  subscribeSound(listener: () => void): () => void {
+    this.soundListeners.add(listener)
+    return () => this.soundListeners.delete(listener)
+  }
+
+  destroy(): void {
+    if (this._pollTimer !== null) { clearInterval(this._pollTimer); this._pollTimer = null }
   }
 
   private emit(): void { this.listeners.forEach((l) => l()) }
+  private emitSound(): void { this.soundListeners.forEach((l) => l()) }
 
   private reload(): void {
     const c = getCore()
@@ -256,10 +293,11 @@ class MessagingBridgeCore implements MessagingBridge {
         authorId:       Number(r.authorId),
         text:           r.text as string,
         time:           parseDate(r.sentAt as string),
-        replyToId:      r.replyToId !== '0' ? Number(r.replyToId) : undefined,
+        replyToId:      r.replyToId && r.replyToId !== '0' ? Number(r.replyToId) : undefined,
         attachment:     r.attachment ? (r.attachment as string) : undefined,
         edited:         Boolean(r.edited),
         deleted:        Boolean(r.deleted),
+        deletedForMe:   (r.deletedForIds as string ?? '').split(',').includes(this.currentUserId),
         reactions:      parseReactions(r.reactions as string),
       }))
     )
@@ -610,6 +648,15 @@ class VideoBridgeCore implements VideoBridge {
 export function makeMessagingBridge(userId: number): MessagingBridge {
   if (getCore()) return new MessagingBridgeCore(String(userId))
   return new MessagingBridgeMock()
+}
+
+export function subscribeToSound(bridge: MessagingBridge, cb: () => void): () => void {
+  if (bridge instanceof MessagingBridgeCore) return bridge.subscribeSound(cb)
+  return () => {}
+}
+
+export function destroyBridge(bridge: MessagingBridge): void {
+  if (bridge instanceof MessagingBridgeCore) bridge.destroy()
 }
 
 export const accountBridge: AccountBridge = new AccountBridgeCore()

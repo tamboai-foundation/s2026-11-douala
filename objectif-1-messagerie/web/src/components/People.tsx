@@ -31,7 +31,7 @@ export default function People({ onWrite }: { onWrite: (name: string) => void })
               onClick={() => setSelected(u.id)}
               className={`w-full flex items-center gap-3 px-4 py-3 text-left border-b border-hairline ${u.id === selected ? 'bg-brand-50' : 'hover:bg-page'}`}
             >
-              <Avatar name={u.name} />
+              <Avatar name={u.name} avatarUrl={u.avatarUrl} />
               <div className="min-w-0">
                 <p className="font-semibold truncate">{u.name}{u.id === ME ? ' (vous)' : ''}</p>
                 <p className="text-[13px] text-secondary truncate">{u.bio || 'Pas de description'}</p>
@@ -57,7 +57,7 @@ function UserDetail({ user, onBack, onWrite }: { user: User; onBack: () => void;
     <div className="h-full overflow-y-auto">
       <div className="bg-white border-b border-hairline p-6 flex flex-col items-center gap-2 relative">
         <button className="md:hidden absolute left-4 top-4 text-sm text-brand font-semibold" onClick={onBack}>← Retour</button>
-        <Avatar name={user.name} size={84} />
+        <Avatar name={user.name} avatarUrl={user.avatarUrl} size={84} />
         <h2 className="text-2xl font-extrabold">{user.name}</h2>
         <p className="text-secondary text-sm text-center max-w-md">{user.bio || 'Pas de description'}</p>
         {user.joinedAt && <p className="text-xs text-secondary/70">Membre depuis le {new Date(user.joinedAt).toLocaleDateString('fr-FR')}</p>}

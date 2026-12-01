@@ -18,7 +18,8 @@ export function timeAgo(t: number) {
   return `il y a ${Math.round(s / 86400)} j`
 }
 
-const authorName = (id: number) => accountBridge.user(id)?.name ?? 'Utilisateur'
+const authorName   = (id: number) => accountBridge.user(id)?.name ?? 'Utilisateur'
+const authorAvatar = (id: number) => accountBridge.user(id)?.avatarUrl
 
 /** Photo ou vidéo de la publication ; sans média (légende seule), une carte colorée avec la légende. */
 function PostMedia({ post, active }: { post: Post; active: boolean }) {
@@ -126,7 +127,7 @@ function PostCard({ post, active, onComments }: { post: Post; active: boolean; o
       <PostMedia post={post} active={active} />
       <div className="absolute inset-x-0 bottom-0 p-4 pr-20 pb-6 bg-gradient-to-t from-black/70 to-transparent text-white">
         <div className="flex items-center gap-2 mb-1.5">
-          <Avatar name={authorName(post.authorId)} size={32} />
+          <Avatar name={authorName(post.authorId)} avatarUrl={authorAvatar(post.authorId)} size={32} />
           <span className="font-bold">{authorName(post.authorId)}</span>
           <span className="text-xs opacity-70">{timeAgo(post.time)}</span>
         </div>
@@ -227,7 +228,7 @@ function CommentRow({ c, onReply, onEdit }: { c: PostComment; onReply: () => voi
   const liked = c.likes.includes(ME)
   return (
     <div className="flex gap-2.5">
-      <Avatar name={authorName(c.authorId)} size={32} />
+      <Avatar name={authorName(c.authorId)} avatarUrl={authorAvatar(c.authorId)} size={32} />
       <div className="flex-1 min-w-0">
         <p className="text-[13px]"><b>{authorName(c.authorId)}</b> <span className="text-secondary">{timeAgo(c.time)}{c.edited ? ' · modifié' : ''}</span></p>
         {c.deleted ? (

@@ -214,6 +214,19 @@ fun ngomaUpdateProfile(userId: String, newName: String, newBio: String): String 
     } catch (_: Throwable) { error("UPDATE_FAILED") }
 }
 
+@JsExport
+@JsName("ngomaUpdateAvatar")
+fun ngomaUpdateAvatar(userId: String, avatarData: String): String {
+    checkReady()?.let { return it }
+    return try {
+        val user = findUser(userId) ?: return error("USER_NOT_FOUND")
+        if (user.deleted_) return error("USER_NOT_FOUND")
+        user.avatarUrl_ = avatarData
+        user.isave()
+        obj("ok" to true)
+    } catch (_: Throwable) { error("UPDATE_FAILED") }
+}
+
 /**
  * Supprime définitivement le compte (RG-U12).
  * Données personnelles effacées, identifiant libéré, session fermée,
@@ -250,8 +263,9 @@ internal fun userJson(user: User): String = obj(
     "id"         to user._id_.toString(),
     "name"       to user.name_,
     "identifier" to user.identifier_,
-    "phone"      to user.identifier_,   // alias lu par la fenêtre « Nouvelle conversation »
+    "phone"      to user.identifier_,
     "bio"        to user.bio_,
     "joinedAt"   to (n { user.joinedAt_.toString() } ?: ""),
     "deleted"    to user.deleted_,
+    "avatarUrl"  to user.avatarUrl_,
 )

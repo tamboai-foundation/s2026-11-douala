@@ -15,6 +15,7 @@ export type NGomaCore = {
   ngomaSearchUsers(query: string, currentUserId: string): string
   ngomaGetUser(userId: string): string
   ngomaUpdateProfile(userId: string, newName: string, newBio: string): string
+  ngomaUpdateAvatar(userId: string, avatarData: string): string
   ngomaDeleteAccount(userId: string): string
 
   // ── Module conversations ─────────────────────────────────────────────────
