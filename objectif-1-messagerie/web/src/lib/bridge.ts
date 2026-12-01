@@ -209,36 +209,35 @@ class MessagingBridgeCore implements MessagingBridge {
   private _conversations: Conversation[] = []
   private _messages: Map<number, Message[]> = new Map()
   private _pollTimer: ReturnType<typeof setInterval> | null = null
-  private _knownReceivedCount = 0
+  /** Nombre de messages reçus connus, par conversation (pour le son de notification). */
+  private _knownReceived = new Map<number, number>()
 
   constructor(userId: string) {
     this.currentUserId = userId
     this.reload()
-    this._knownReceivedCount = this._countReceived()
+    this._knownReceived = this._countReceived()
     // Polling 2s — ne s'arrête jamais tant que le bridge est actif
     this._pollTimer = setInterval(() => {
-      const prevConvCount = this._conversations.length
-      const prevReceived  = this._knownReceivedCount
+      const prev = this._knownReceived
       this.reload()
-      const nextReceived  = this._countReceived()
-      const nextConvCount = this._conversations.length
-      this._knownReceivedCount = nextReceived
-      if (nextReceived > prevReceived || nextConvCount > prevConvCount) {
-        const hasUnmuted = this._conversations.some((c) => !c.muted)
-        if (hasUnmuted) this.emitSound()
-      }
+      const next = this._countReceived()
+      this._knownReceived = next
+      // Son seulement si le nouveau message arrive dans une conversation qui n'est pas en sourdine
+      const ring = this._conversations.some((conv) =>
+        !conv.muted && (next.get(conv.id) ?? 0) > (prev.get(conv.id) ?? 0))
+      if (ring) this.emitSound()
       this.emit()
     }, 2000)
   }
 
-  private _countReceived(): number {
-    let count = 0
-    for (const msgs of this._messages.values()) {
-      for (const m of msgs) {
-        if (String(m.authorId) !== this.currentUserId && !m.deleted) count++
-      }
+  /** Messages reçus (non supprimés) par conversation. */
+  private _countReceived(): Map<number, number> {
+    const counts = new Map<number, number>()
+    for (const [convId, msgs] of this._messages) {
+      counts.set(convId, msgs.filter((m) =>
+        String(m.authorId) !== this.currentUserId && !m.deleted).length)
     }
-    return count
+    return counts
   }
 
   // ---------------------------------------------------------------------------
@@ -324,13 +323,38 @@ class MessagingBridgeCore implements MessagingBridge {
   send(conversationId: number, text: string, opts?: { replyToId?: number; attachment?: string }): void {
     const c = getCore()
     if (!c) return
-    c.ngomaSend(
+    const attachment = opts?.attachment ?? ''
+    const meta = parseAttachment(attachment)
+
+    // L'écran fournit une adresse blob: qui ne vit que dans l'onglet d'envoi.
+    // On enregistre donc le contenu du fichier (data URL), limité à 500 Ko (RG-M4, RG-F3).
+    if (meta && meta.url.startsWith('blob:')) {
+      if (meta.size > MAX_MEDIA_BYTES) {
+        console.error(`[NGoma] pièce jointe refusée : ${Math.round(meta.size / 1024)} Ko, maximum 500 Ko.`)
+        return
+      }
+      fetch(meta.url)
+        .then((r) => r.blob())
+        .then(readAsDataUrl)
+        .then((dataUrl) => this._sendNow(conversationId, text, opts?.replyToId,
+          JSON.stringify({ ...meta, url: dataUrl })))
+        .catch((e) => console.error('[NGoma] lecture de la pièce jointe impossible :', e))
+      return
+    }
+    this._sendNow(conversationId, text, opts?.replyToId, attachment)
+  }
+
+  private _sendNow(conversationId: number, text: string, replyToId: number | undefined, attachment: string): void {
+    const c = getCore()
+    if (!c) return
+    const raw = c.ngomaSend(
       String(conversationId),
       this.currentUserId,
       text,
-      String(opts?.replyToId ?? 0),
-      opts?.attachment ?? '',
+      String(replyToId ?? 0),
+      attachment,
     )
+    if (raw.includes('"error"')) console.error('[NGoma] envoi refusé :', raw)
     this._loadMessages(String(conversationId))
     this.emit()
   }
@@ -460,7 +484,18 @@ function mediaUrl(mediaId: number): string {
   return url
 }
 
-function readAsDataUrl(file: File): Promise<string> {
+/** Pièce jointe telle que l'écran de conversation l'envoie : { url, name, type, size } en JSON. */
+type AttachmentMeta = { url: string; name: string; type: string; size: number }
+
+function parseAttachment(raw: string): AttachmentMeta | null {
+  if (!raw.startsWith('{')) return null
+  try {
+    const p = JSON.parse(raw)
+    return typeof p?.url === 'string' ? { ...p, size: Number(p.size) || 0 } : null
+  } catch { return null }
+}
+
+function readAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload  = () => resolve(reader.result as string)
