@@ -398,10 +398,28 @@ class MessagingBridgeCore implements MessagingBridge {
     this._write((done) => c.ngomaReact(String(messageId), this.currentUserId, emoji, done), 'réaction')
   }
 
+  /** Conversations dont la remise à zéro des non-lus est en cours d'écriture. */
+  private _marking = new Set<number>()
+
+  /**
+   * RG-M9 : remet les non-lus à 0. L'écran rappelle markRead à chacun de ses rendus (son effet dépend
+   * d'un objet bridge recréé à chaque rendu) : sans garde, chaque écriture relance un rendu, qui relance
+   * une écriture… On n'écrit donc que s'il y a vraiment des non-lus, et une seule fois à la fois.
+   */
   markRead(conversationId: number): void {
     const c = getCore()
     if (!c) return
-    this._write((done) => c.ngomaMarkRead(this._cid(conversationId), this.currentUserId, done), 'lecture')
+    const conv = this._conversations.find((x) => x.id === conversationId)
+    if (!conv || conv.unread === 0 || this._marking.has(conversationId)) return
+    this._marking.add(conversationId)
+    conv.unread = 0   // affichage immédiat, sans attendre l'écriture
+    write((done) => c.ngomaMarkRead(this._cid(conversationId), this.currentUserId, done))
+      .then((raw) => {
+        report(raw, 'lecture')
+        this._marking.delete(conversationId)
+        this.reload()
+        this.emit()
+      })
   }
 
   setPinned(conversationId: number, value: boolean): void {
