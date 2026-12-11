@@ -206,7 +206,8 @@ export async function instantiate(imports={}, runInitializer=true) {
         'ai.tambo.tmodeler.db.jsLocalStorageSetItem' : (key, value) => { (function(k,v){ localStorage.setItem(k,v); if (globalThis.__tmDirty) delete globalThis.__tmDirty[k]; })(key, value) },
         'ai.tambo.tmodeler.db.jsLocalStorageChanged' : (key) => (function(k){ var g = globalThis; return !!(g.__tmDirty && g.__tmDirty[k] === true); })(key),
         'ai.tambo.tmodeler.notifs.jsStoreGet' : (key) => localStorage.getItem(key),
-        'ai.tambo.tmodeler.notifs.jsStorePut' : (key, value, remove) => { if (remove) localStorage.removeItem(key); else localStorage.setItem(key, value); }
+        'ai.tambo.tmodeler.notifs.jsStorePut' : (key, value, remove) => { if (remove) localStorage.removeItem(key); else localStorage.setItem(key, value); },
+        'ai.tambo.foundation.ngoma.moduls.conversations.__callJsClosure_((String)->Unit)' : (f, p0) => f(p0)
     }
     
     // Placed here to give access to it from externals (js_code)

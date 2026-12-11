@@ -12,9 +12,16 @@ import ai.tambo.foundation.ngoma.models.utilisateurs.User
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.all
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.arr
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.error
-import ai.tambo.foundation.ngoma.moduls.utilisateurs.js
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.guard
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.n
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.notReady
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.obj
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.refId
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.rows
+import ai.tambo.tmodeler.ms.ext.delete
+import ai.tambo.tmodeler.ms.ext.save
+import ai.tambo.tmodeler.scheduler.TGate
+import ai.tambo.tmodeler.scheduler.TmsScope
 import kotlinx.datetime.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -39,19 +46,23 @@ fun ngomaConversations(userId: String, showArchived: Boolean): String {
     checkReady()?.let { return it }
     return try {
         val uid     = userId.toLongOrNull() ?: return error("INVALID_ID")
-        val members = all(ConversationMember.tms)
-            .filter { n { it.user_?._id_ } == uid }
+        // Une seule lecture par table, sans charger les relations (voir rows / refId)
+        val members = rows(ConversationMember.tms)
+        val convs   = rows(Conversation.tms).associateBy { it._id_ }
+        val users   = rows(User.tms).associateBy { it._id_ }
+
+        val mine = members
+            .filter { refId(it.user) == uid }
             .filter { !it.hidden_ }   // conversations supprimées par cet utilisateur masquées
             .filter { if (showArchived) true else !it.archived_ }
-            .sortedWith(compareByDescending<ConversationMember> { it.pinned_ }
-                .thenByDescending { n { it.conversation_?.lastMessageAt_?.toString() } ?: "" })
+            .mapNotNull { m -> convs[refId(m.conversation)]?.let { m to it } }
+            .sortedWith(compareByDescending<Pair<ConversationMember, Conversation>> { it.first.pinned_ }
+                .thenByDescending { n { it.second.lastMessageAt_?.toString() } ?: "" })
 
-        val list = members.map { member ->
-            val conv  = n { member.conversation_ } ?: return@map ""
+        val list = mine.map { (member, conv) ->
             // RG-C4 : titre = nom de l'autre participant
-            val other = all(ConversationMember.tms)
-                .firstOrNull { n { it.conversation_?._id_ } == conv._id_ && n { it.user_?._id_ } != uid }
-            val titre = n { other?.user_?.name_ } ?: ""
+            val other = members.firstOrNull { refId(it.conversation) == conv._id_ && refId(it.user) != uid }
+            val titre = users[refId(other?.user)]?.name_ ?: ""
             obj(
                 "id"            to conv._id_.toString(),
                 "titre"         to titre,
@@ -61,7 +72,7 @@ fun ngomaConversations(userId: String, showArchived: Boolean): String {
                 "unread"        to member.unread_,
                 "lastMessageAt" to (n { conv.lastMessageAt_?.toString() } ?: "")
             )
-        }.filter { it.isNotEmpty() }
+        }
         arr(list)
     } catch (_: Throwable) { error("READ_FAILED") }
 }
@@ -74,68 +85,65 @@ fun ngomaConversations(userId: String, showArchived: Boolean): String {
  */
 @JsExport
 @JsName("ngomaCreateConversation")
-fun ngomaCreateConversation(creatorId: String, otherIdentifier: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val cid  = creatorId.toLongOrNull() ?: return error("INVALID_ID")
-        val creator = all(User.tms).firstOrNull { it._id_ == cid } ?: return error("USER_NOT_FOUND")
+fun ngomaCreateConversation(creatorId: String, otherIdentifier: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("CREATE_FAILED") { createConversation(creatorId, otherIdentifier) }) }
+}
 
-        // RG-C3 : l'interlocuteur doit avoir un compte non supprimé
-        val other = all(User.tms).firstOrNull { it.identifier_ == otherIdentifier.trim() && !it.deleted_ }
-            ?: return error("USER_NOT_FOUND")
+context(TmsScope)
+private fun createConversation(creatorId: String, otherIdentifier: String): String {
+    val cid  = creatorId.toLongOrNull() ?: return error("INVALID_ID")
+    val creator = all(User.tms).firstOrNull { it._id_ == cid } ?: return error("USER_NOT_FOUND")
 
-        // RG-C1 : pas de conversation avec soi-même
-        if (creator._id_ == other._id_) return error("CANNOT_SELF_CONVERSE")
+    // RG-C3 : l'interlocuteur doit avoir un compte non supprimé
+    val other = all(User.tms).firstOrNull { it.identifier_ == otherIdentifier.trim() && !it.deleted_ }
+        ?: return error("USER_NOT_FOUND")
 
-        // RG-C2 : si une conversation existe déjà entre les deux, on la rouvre
-        // (et elle réapparaît si le créateur l'avait supprimée de son côté)
-        val existing = findConversationBetween(cid, other._id_)
-        if (existing != null) {
-            val myMember = all(ConversationMember.tms)
-                .firstOrNull { n { it.conversation_?._id_ } == existing._id_ && n { it.user_?._id_ } == cid }
-            if (myMember != null && myMember.hidden_) {
-                myMember.hidden_ = false
-                myMember.isave()
-            }
-            return obj("id" to existing._id_.toString(), "existing" to true)
+    // RG-C1 : pas de conversation avec soi-même
+    if (creator._id_ == other._id_) return error("CANNOT_SELF_CONVERSE")
+
+    // RG-C2 : si une conversation existe déjà entre les deux, on la rouvre
+    // (et elle réapparaît si le créateur l'avait supprimée de son côté)
+    val existing = findConversationBetween(cid, other._id_)
+    if (existing != null) {
+        val myMember = all(ConversationMember.tms)
+            .firstOrNull { n { it.conversation_?._id_ } == existing._id_ && n { it.user_?._id_ } == cid }
+        if (myMember != null && myMember.hidden_) {
+            myMember.hidden_ = false
+            ConversationMember.tms.save(myMember)
         }
+        return obj("id" to existing._id_.toString(), "existing" to true)
+    }
 
-        val now  = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-        val conv = Conversation().apply {
-            creator_       = creator
-            createdAt_     = now
-            lastMessageAt_ = now
-        }
-        conv.isave()
+    val now  = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+    val conv = Conversation().apply {
+        creator_       = creator
+        createdAt_     = now
+        lastMessageAt_ = now
+    }
+    Conversation.tms.save(conv)
 
-        ConversationMember().apply {
-            conversation_ = conv; user_ = creator
-        }.isave()
-        ConversationMember().apply {
-            conversation_ = conv; user_ = other
-        }.isave()
+    ConversationMember.tms.save(ConversationMember().apply {
+        conversation_ = conv; user_ = creator
+    })
+    ConversationMember.tms.save(ConversationMember().apply {
+        conversation_ = conv; user_ = other
+    })
 
-        obj("id" to conv._id_.toString(), "existing" to false)
-    } catch (_: Throwable) { error("CREATE_FAILED") }
+    return obj("id" to conv._id_.toString(), "existing" to false)
 }
 
 @JsExport @JsName("ngomaSetPinned")
-fun ngomaSetPinned(conversationId: String, userId: String, value: Boolean): String {
-    checkReady()?.let { return it }
-    return patchMember(conversationId, userId) { it.pinned_ = value }
-}
+fun ngomaSetPinned(conversationId: String, userId: String, value: Boolean, done: (String) -> Unit) =
+    patchMember(conversationId, userId, done) { it.pinned_ = value }
 
 @JsExport @JsName("ngomaSetMuted")
-fun ngomaSetMuted(conversationId: String, userId: String, value: Boolean): String {
-    checkReady()?.let { return it }
-    return patchMember(conversationId, userId) { it.muted_ = value }
-}
+fun ngomaSetMuted(conversationId: String, userId: String, value: Boolean, done: (String) -> Unit) =
+    patchMember(conversationId, userId, done) { it.muted_ = value }
 
 @JsExport @JsName("ngomaSetArchived")
-fun ngomaSetArchived(conversationId: String, userId: String, value: Boolean): String {
-    checkReady()?.let { return it }
-    return patchMember(conversationId, userId) { it.archived_ = value }
-}
+fun ngomaSetArchived(conversationId: String, userId: String, value: Boolean, done: (String) -> Unit) =
+    patchMember(conversationId, userId, done) { it.archived_ = value }
 
 /**
  * Marque la conversation comme lue pour cet utilisateur.
@@ -143,13 +151,11 @@ fun ngomaSetArchived(conversationId: String, userId: String, value: Boolean): St
  */
 @JsExport
 @JsName("ngomaMarkRead")
-fun ngomaMarkRead(conversationId: String, userId: String): String {
-    checkReady()?.let { return it }
-    return patchMember(conversationId, userId) {
+fun ngomaMarkRead(conversationId: String, userId: String, done: (String) -> Unit) =
+    patchMember(conversationId, userId, done) {
         it.unread_    = 0
         it.lastReadAt_ = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
     }
-}
 
 // =============================================================================
 // Messages
@@ -166,28 +172,31 @@ fun ngomaMessages(conversationId: String, userId: String): String {
     return try {
         val cid  = conversationId.toLongOrNull() ?: return error("INVALID_ID")
         val uid  = userId.toLongOrNull()
-        val hidden = all(HiddenMessage.tms)
-            .filter { n { it.user_?._id_ } == uid }
-            .mapNotNull { n { it.message_?._id_ } }
+        // Une seule lecture par table, sans charger les relations (voir rows / refId)
+        val hidden = rows(HiddenMessage.tms)
+            .filter { refId(it.user) == uid }
+            .mapNotNull { refId(it.message) }
             .toSet()
-        val list = all(Message.tms)
-            .filter { n { it.conversation_?._id_ } == cid }
+        val users     = rows(User.tms).associateBy { it._id_ }
+        val reactions = rows(Reaction.tms).groupBy { refId(it.message) }
+        val list = rows(Message.tms)
+            .filter { refId(it.conversation) == cid }
             .sortedBy { n { it.sentAt_?.toString() } ?: "" }
             .map { msg ->
                 // Compteurs de réactions groupés par emoji
-                val reacts = all(Reaction.tms)
-                    .filter { n { it.message_?._id_ } == msg._id_ }
+                val reacts = (reactions[msg._id_] ?: emptyList())
                     .groupBy { it.emoji_ }
                     .map { (emoji, list2) -> "\"${emoji}\":${list2.size}" }
                     .joinToString(",", "{", "}")
+                val authorId = refId(msg.author)
 
                 obj(
                     "id"            to msg._id_.toString(),
-                    "authorId"      to (n { msg.author_?._id_?.toString() } ?: ""),
-                    "authorName"    to (n { msg.author_?.name_ } ?: ""),
+                    "authorId"      to (authorId?.toString() ?: ""),
+                    "authorName"    to (users[authorId]?.name_ ?: ""),
                     "text"          to msg.text_,
                     "sentAt"        to (n { msg.sentAt_?.toString() } ?: ""),
-                    "replyToId"     to (n { msg.replyTo_?._id_?.toString() } ?: "0"),
+                    "replyToId"     to (refId(msg.replyTo)?.toString() ?: "0"),
                     "attachment"    to msg.attachment_,
                     "edited"        to msg.edited_,
                     "deleted"       to msg.deleted_,
@@ -214,53 +223,57 @@ fun ngomaSend(
     text: String,
     replyToId: String,
     attachment: String,
-): String {
-    checkReady()?.let { return it }
+    done: (String) -> Unit,
+) {
+    if (notReady(done)) return
+    TGate.data { done(guard("SEND_FAILED") { send(conversationId, authorId, text, replyToId, attachment) }) }
+}
+
+context(TmsScope)
+private fun send(conversationId: String, authorId: String, text: String, replyToId: String, attachment: String): String {
     if (text.isBlank() && attachment.isBlank()) return error("EMPTY_MESSAGE")
-    return try {
-        val cid  = conversationId.toLongOrNull() ?: return error("INVALID_ID")
-        val aid  = authorId.toLongOrNull()        ?: return error("INVALID_ID")
+    val cid  = conversationId.toLongOrNull() ?: return error("INVALID_ID")
+    val aid  = authorId.toLongOrNull()        ?: return error("INVALID_ID")
 
-        val conv   = all(Conversation.tms).firstOrNull { it._id_ == cid } ?: return error("CONV_NOT_FOUND")
-        val author = all(User.tms).firstOrNull { it._id_ == aid }         ?: return error("USER_NOT_FOUND")
+    val conv   = all(Conversation.tms).firstOrNull { it._id_ == cid } ?: return error("CONV_NOT_FOUND")
+    val author = all(User.tms).firstOrNull { it._id_ == aid }         ?: return error("USER_NOT_FOUND")
 
-        // RG-M3 : vérifier que l'auteur est participant
-        val members = all(ConversationMember.tms).filter { n { it.conversation_?._id_ } == cid }
-        if (members.none { n { it.user_?._id_ } == aid }) return error("NOT_PARTICIPANT")
+    // RG-M3 : vérifier que l'auteur est participant
+    val members = all(ConversationMember.tms).filter { n { it.conversation_?._id_ } == cid }
+    if (members.none { n { it.user_?._id_ } == aid }) return error("NOT_PARTICIPANT")
 
-        // replyTo optionnel
-        val replyMsg = if (replyToId != "0") {
-            val rid = replyToId.toLongOrNull()
-            if (rid != null) all(Message.tms).firstOrNull { it._id_ == rid } else null
-        } else null
+    // replyTo optionnel
+    val replyMsg = if (replyToId != "0") {
+        val rid = replyToId.toLongOrNull()
+        if (rid != null) all(Message.tms).firstOrNull { it._id_ == rid } else null
+    } else null
 
-        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-        val msg = Message().apply {
-            conversation_ = conv
-            author_       = author
-            text_         = text
-            attachment_   = attachment.trim()
-            sentAt_       = now
-        }
-        if (replyMsg != null) {
-            // RG-M8 : le message cité doit être de la même conversation
-            if (n { replyMsg.conversation_?._id_ } != cid) return error("REPLY_WRONG_CONV")
-            msg.replyTo_ = replyMsg
-        }
-        msg.isave()
+    val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+    val msg = Message().apply {
+        conversation_ = conv
+        author_       = author
+        text_         = text
+        attachment_   = attachment.trim()
+        sentAt_       = now
+    }
+    if (replyMsg != null) {
+        // RG-M8 : le message cité doit être de la même conversation
+        if (n { replyMsg.conversation_?._id_ } != cid) return error("REPLY_WRONG_CONV")
+        msg.replyTo_ = replyMsg
+    }
+    Message.tms.save(msg)
 
-        // RG-M9 : lastMessageAt + unread de l'autre participant
-        conv.lastMessageAt_ = now
-        conv.isave()
-        // Si l'autre avait supprimé la conversation de son côté, elle réapparaît
-        members.filter { n { it.user_?._id_ } != aid }.forEach { m ->
-            m.unread_ = m.unread_ + 1
-            m.hidden_ = false
-            m.isave()
-        }
+    // RG-M9 : lastMessageAt + unread de l'autre participant
+    conv.lastMessageAt_ = now
+    Conversation.tms.save(conv)
+    // Si l'autre avait supprimé la conversation de son côté, elle réapparaît
+    members.filter { n { it.user_?._id_ } != aid }.forEach { m ->
+        m.unread_ = m.unread_ + 1
+        m.hidden_ = false
+        ConversationMember.tms.save(m)
+    }
 
-        obj("id" to msg._id_.toString())
-    } catch (_: Throwable) { error("SEND_FAILED") }
+    return obj("id" to msg._id_.toString())
 }
 
 /**
@@ -268,24 +281,24 @@ fun ngomaSend(
  */
 @JsExport
 @JsName("ngomaEditMessage")
-fun ngomaEditMessage(messageId: String, authorId: String, newText: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
-        val aid = authorId.toLongOrNull()  ?: return error("INVALID_ID")
-        val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
-        if (n { msg.author_?._id_ } != aid) return error("FORBIDDEN")  // RG-M5
-        if (msg.deleted_)                   return error("ALREADY_DELETED") // RG-M7
-        // RG-M2 : le message reste non vide (texte ou pièce jointe) ; RG-M5 : la pièce jointe n'est pas modifiable
-        if (newText.isBlank() && msg.attachment_.isBlank()) return error("EMPTY_MESSAGE")
-        msg.text_   = newText
-        msg.edited_ = true
-        msg.isave()
-        obj("ok" to true)
-    } catch (e: Throwable) {
-        println("[NGoma] ngomaEditMessage : $e")
-        obj("error" to "UPDATE_FAILED", "detail" to e.toString())
-    }
+fun ngomaEditMessage(messageId: String, authorId: String, newText: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("UPDATE_FAILED") { editMessage(messageId, authorId, newText) }) }
+}
+
+context(TmsScope)
+private fun editMessage(messageId: String, authorId: String, newText: String): String {
+    val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
+    val aid = authorId.toLongOrNull()  ?: return error("INVALID_ID")
+    val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
+    if (n { msg.author_?._id_ } != aid) return error("FORBIDDEN")  // RG-M5
+    if (msg.deleted_)                   return error("ALREADY_DELETED") // RG-M7
+    // RG-M2 : le message reste non vide (texte ou pièce jointe) ; RG-M5 : la pièce jointe n'est pas modifiable
+    if (newText.isBlank() && msg.attachment_.isBlank()) return error("EMPTY_MESSAGE")
+    msg.text_   = newText
+    msg.edited_ = true
+    Message.tms.save(msg)
+    return obj("ok" to true)
 }
 
 /**
@@ -294,19 +307,22 @@ fun ngomaEditMessage(messageId: String, authorId: String, newText: String): Stri
  */
 @JsExport
 @JsName("ngomaDeleteMessage")
-fun ngomaDeleteMessage(messageId: String, authorId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
-        val aid = authorId.toLongOrNull()  ?: return error("INVALID_ID")
-        val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
-        if (n { msg.author_?._id_ } != aid) return error("FORBIDDEN")
-        msg.text_       = ""
-        msg.attachment_ = ""
-        msg.deleted_    = true
-        msg.isave()
-        obj("ok" to true)
-    } catch (_: Throwable) { error("DELETE_FAILED") }
+fun ngomaDeleteMessage(messageId: String, authorId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("DELETE_FAILED") { deleteMessage(messageId, authorId) }) }
+}
+
+context(TmsScope)
+private fun deleteMessage(messageId: String, authorId: String): String {
+    val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
+    val aid = authorId.toLongOrNull()  ?: return error("INVALID_ID")
+    val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
+    if (n { msg.author_?._id_ } != aid) return error("FORBIDDEN")
+    msg.text_       = ""
+    msg.attachment_ = ""
+    msg.deleted_    = true
+    Message.tms.save(msg)
+    return obj("ok" to true)
 }
 
 /**
@@ -315,26 +331,26 @@ fun ngomaDeleteMessage(messageId: String, authorId: String): String {
  */
 @JsExport
 @JsName("ngomaRemoveForMe")
-fun ngomaRemoveForMe(messageId: String, userId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val mid  = messageId.toLongOrNull() ?: return error("INVALID_ID")
-        val uid  = userId.toLongOrNull()    ?: return error("INVALID_ID")
-        val msg  = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
-        val cid  = n { msg.conversation_?._id_ } ?: return error("CONV_NOT_FOUND")
-        val isParticipant = all(ConversationMember.tms)
-            .any { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
-        if (!isParticipant) return error("NOT_PARTICIPANT")
-        // Déjà masqué : rien à faire
-        if (all(HiddenMessage.tms).any { n { it.message_?._id_ } == mid && n { it.user_?._id_ } == uid })
-            return obj("ok" to true)
-        val user = all(User.tms).firstOrNull { it._id_ == uid } ?: return error("USER_NOT_FOUND")
-        HiddenMessage().apply { message_ = msg; user_ = user }.isave()
-        obj("ok" to true)
-    } catch (e: Throwable) {
-        println("[NGoma] ngomaRemoveForMe : $e")
-        obj("error" to "HIDE_FAILED", "detail" to e.toString())
-    }
+fun ngomaRemoveForMe(messageId: String, userId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("HIDE_FAILED") { removeForMe(messageId, userId) }) }
+}
+
+context(TmsScope)
+private fun removeForMe(messageId: String, userId: String): String {
+    val mid  = messageId.toLongOrNull() ?: return error("INVALID_ID")
+    val uid  = userId.toLongOrNull()    ?: return error("INVALID_ID")
+    val msg  = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
+    val cid  = n { msg.conversation_?._id_ } ?: return error("CONV_NOT_FOUND")
+    val isParticipant = all(ConversationMember.tms)
+        .any { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
+    if (!isParticipant) return error("NOT_PARTICIPANT")
+    // Déjà masqué : rien à faire
+    if (all(HiddenMessage.tms).any { n { it.message_?._id_ } == mid && n { it.user_?._id_ } == uid })
+        return obj("ok" to true)
+    val user = all(User.tms).firstOrNull { it._id_ == uid } ?: return error("USER_NOT_FOUND")
+    HiddenMessage.tms.save(HiddenMessage().apply { message_ = msg; user_ = user })
+    return obj("ok" to true)
 }
 
 /**
@@ -344,10 +360,8 @@ fun ngomaRemoveForMe(messageId: String, userId: String): String {
  */
 @JsExport
 @JsName("ngomaDeleteConversation")
-fun ngomaDeleteConversation(conversationId: String, userId: String): String {
-    checkReady()?.let { return it }
-    return patchMember(conversationId, userId) { it.hidden_ = true }
-}
+fun ngomaDeleteConversation(conversationId: String, userId: String, done: (String) -> Unit) =
+    patchMember(conversationId, userId, done) { it.hidden_ = true }
 
 // =============================================================================
 // Réactions
@@ -363,45 +377,48 @@ fun ngomaDeleteConversation(conversationId: String, userId: String): String {
  */
 @JsExport
 @JsName("ngomaReact")
-fun ngomaReact(messageId: String, userId: String, emoji: String): String {
-    checkReady()?.let { return it }
+fun ngomaReact(messageId: String, userId: String, emoji: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("REACT_FAILED") { react(messageId, userId, emoji) }) }
+}
+
+context(TmsScope)
+private fun react(messageId: String, userId: String, emoji: String): String {
     val validEmojis = setOf("👍", "❤️", "😂", "😮")
     if (emoji !in validEmojis) return error("INVALID_EMOJI")  // RG-R1
-    return try {
-        val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
-        val uid = userId.toLongOrNull()    ?: return error("INVALID_ID")
-        val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
+    val mid = messageId.toLongOrNull() ?: return error("INVALID_ID")
+    val uid = userId.toLongOrNull()    ?: return error("INVALID_ID")
+    val msg = all(Message.tms).firstOrNull { it._id_ == mid } ?: return error("NOT_FOUND")
 
-        if (msg.deleted_) return error("MESSAGE_DELETED")  // RG-R4
+    if (msg.deleted_) return error("MESSAGE_DELETED")  // RG-R4
 
-        // RG-R3 : vérifier participation
-        val cid = n { msg.conversation_?._id_ } ?: return error("CONV_NOT_FOUND")
-        val isParticipant = all(ConversationMember.tms)
-            .any { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
-        if (!isParticipant) return error("NOT_PARTICIPANT")
+    // RG-R3 : vérifier participation
+    val cid = n { msg.conversation_?._id_ } ?: return error("CONV_NOT_FOUND")
+    val isParticipant = all(ConversationMember.tms)
+        .any { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
+    if (!isParticipant) return error("NOT_PARTICIPANT")
 
-        val existing = all(Reaction.tms).firstOrNull {
-            n { it.message_?._id_ } == mid && n { it.user_?._id_ } == uid
+    val existing = all(Reaction.tms).firstOrNull {
+        n { it.message_?._id_ } == mid && n { it.user_?._id_ } == uid
+    }
+
+    when {
+        existing == null -> {
+            // Pas encore de réaction → ajouter
+            val user = all(User.tms).firstOrNull { it._id_ == uid } ?: return error("USER_NOT_FOUND")
+            Reaction.tms.save(Reaction().apply { message_ = msg; user_ = user; emoji_ = emoji })
         }
-
-        when {
-            existing == null -> {
-                // Pas encore de réaction → ajouter
-                val user = all(User.tms).firstOrNull { it._id_ == uid } ?: return error("USER_NOT_FOUND")
-                Reaction().apply { message_ = msg; user_ = user; emoji_ = emoji }.isave()
-            }
-            existing.emoji_ == emoji -> {
-                // Même emoji → retirer (toggle OFF)
-                existing.idelete()
-            }
-            else -> {
-                // Autre emoji → remplacer (RG-R2)
-                existing.emoji_ = emoji
-                existing.isave()
-            }
+        existing.emoji_ == emoji -> {
+            // Même emoji → retirer (toggle OFF)
+            Reaction.tms.delete(existing)
         }
-        obj("ok" to true)
-    } catch (_: Throwable) { error("REACT_FAILED") }
+        else -> {
+            // Autre emoji → remplacer (RG-R2)
+            existing.emoji_ = emoji
+            Reaction.tms.save(existing)
+        }
+    }
+    return obj("ok" to true)
 }
 
 // =============================================================================
@@ -419,19 +436,22 @@ private fun findConversationBetween(uid1: Long, uid2: Long): Conversation? {
     return all(Conversation.tms).firstOrNull { it._id_ == commonId }
 }
 
+/** Modifie le ConversationMember (conversation, utilisateur) dans TGate.data puis l'enregistre. */
 private fun patchMember(
     conversationId: String,
     userId: String,
+    done: (String) -> Unit,
     f: (ConversationMember) -> Unit,
-): String {
-    return try {
-        val cid = conversationId.toLongOrNull() ?: return error("INVALID_ID")
-        val uid = userId.toLongOrNull()         ?: return error("INVALID_ID")
-        val member = all(ConversationMember.tms)
-            .firstOrNull { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
-            ?: return error("NOT_FOUND")
-        f(member)
-        member.isave()
-        obj("ok" to true)
-    } catch (_: Throwable) { error("UPDATE_FAILED") }
+) {
+    if (notReady(done)) return
+    TGate.data {
+        done(guard("UPDATE_FAILED") {
+            val cid = conversationId.toLongOrNull()
+            val uid = userId.toLongOrNull()
+            val member = if (cid == null || uid == null) null else all(ConversationMember.tms)
+                .firstOrNull { n { it.conversation_?._id_ } == cid && n { it.user_?._id_ } == uid }
+            if (member == null) error("NOT_FOUND")
+            else { f(member); ConversationMember.tms.save(member); obj("ok" to true) }
+        })
+    }
 }
