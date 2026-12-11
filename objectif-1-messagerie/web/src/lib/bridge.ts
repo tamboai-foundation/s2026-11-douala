@@ -40,6 +40,11 @@ class Poller {
   emit(): void { this.listeners.forEach((l) => l()) }
 }
 
+/** Lance une écriture du core (TGate.data, asynchrone) et attend son résultat JSON. */
+function write(call: (done: (json: string) => void) => void): Promise<string> {
+  return new Promise((resolve) => call(resolve))
+}
+
 /** Affiche dans la console une opération refusée par le core et indique si elle a réussi. */
 function report(raw: string, action: string): boolean {
   if (raw.includes('"error"')) { console.error(`[NGoma] ${action} refusé :`, raw); return false }
@@ -117,7 +122,7 @@ class AccountBridgeCore implements AccountBridge {
     const c = getCore()
     if (!c) return new AccountBridgeMock().login(identifier, password)
     const result = parse<{ id: string; name: string }>(
-      c.ngomaLogin(identifier, hashPassword(password))
+      await write((done) => c.ngomaLogin(identifier, hashPassword(password), done))
     )
     currentUserId = Number(result.id)
     return { id: Number(result.id), name: result.name }
@@ -127,7 +132,7 @@ class AccountBridgeCore implements AccountBridge {
     const c = getCore()
     if (!c) return new AccountBridgeMock().register(name, identifier, password)
     const result = parse<{ id: string; name: string }>(
-      c.ngomaRegister(name, identifier, hashPassword(password))
+      await write((done) => c.ngomaRegister(name, identifier, hashPassword(password), done))
     )
     currentUserId = Number(result.id)
     return { id: Number(result.id), name: result.name }
@@ -135,7 +140,7 @@ class AccountBridgeCore implements AccountBridge {
 
   async logout(): Promise<void> {
     const c = getCore()
-    if (c) c.ngomaLogout()
+    if (c) report(await write((done) => c.ngomaLogout(done)), 'déconnexion')
     currentUserId = null
   }
 
@@ -173,8 +178,10 @@ class AccountBridgeCore implements AccountBridge {
     // Un champ absent du patch garde sa valeur ; un nom vide garde l'ancien nom (géré par le core)
     const name = patch.name ?? ''
     const bio  = patch.bio ?? (me.bio as string) ?? ''
-    report(c.ngomaUpdateProfile(String(currentUserId), name, bio), 'modification du profil')
-    this.poller.emit()
+    write((done) => c.ngomaUpdateProfile(String(currentUserId), name, bio, done)).then((raw) => {
+      report(raw, 'modification du profil')
+      this.poller.emit()
+    })
   }
 
   /** Met à jour la photo de profil (base64). */
@@ -182,8 +189,10 @@ class AccountBridgeCore implements AccountBridge {
     const c = getCore()
     if (!c) return this.usersMock.updateAvatar(dataUrl)
     if (currentUserId == null) return
-    report(c.ngomaUpdateAvatar(String(currentUserId), dataUrl), 'mise à jour photo')
-    this.poller.emit()
+    write((done) => c.ngomaUpdateAvatar(String(currentUserId), dataUrl, done)).then((raw) => {
+      report(raw, 'mise à jour photo')
+      this.poller.emit()
+    })
   }
 
   /** Supprime définitivement le compte de l'utilisateur connecté (RG-U12), puis ferme la session. */
@@ -191,7 +200,8 @@ class AccountBridgeCore implements AccountBridge {
     const c = getCore()
     if (!c) return this.usersMock.deleteAccount()
     if (currentUserId == null) return
-    report(c.ngomaDeleteAccount(String(currentUserId)), 'suppression du compte')
+    const userId = String(currentUserId)
+    report(await write((done) => c.ngomaDeleteAccount(userId, done)), 'suppression du compte')
     currentUserId = null
     this.poller.emit()
   }
@@ -209,6 +219,12 @@ class MessagingBridgeCore implements MessagingBridge {
   private _conversations: Conversation[] = []
   private _messages: Map<number, Message[]> = new Map()
   private _pollTimer: ReturnType<typeof setInterval> | null = null
+  /**
+   * Identifiants provisoires des conversations créées : l'écran attend l'identifiant tout de suite,
+   * alors que l'écriture TModeler (TGate.data) se fait plus tard. Provisoire → identifiant réel.
+   */
+  private _aliases = new Map<number, number>()
+  private static _nextProvisionalId = 1_000_000_000
   /** Nombre de messages reçus connus, par conversation (pour le son de notification). */
   private _knownReceived = new Map<number, number>()
 
@@ -267,7 +283,7 @@ class MessagingBridgeCore implements MessagingBridge {
     if (!c) return
     const rawConvs = parseSoft<unknown[]>(c.ngomaConversations(this.currentUserId, true))
     this._conversations = (rawConvs ?? []).map((r: any) => ({
-      id:       Number(r.id),
+      id:       this._shown(Number(r.id)),
       title:    r.titre as string,
       unread:   Number(r.unread),
       pinned:   Boolean(r.pinned),
@@ -275,15 +291,14 @@ class MessagingBridgeCore implements MessagingBridge {
       archived: Boolean(r.archived),
     }))
     for (const conv of this._conversations) {
-      this._loadMessages(String(conv.id))
+      this._loadMessages(conv.id)
     }
   }
 
-  private _loadMessages(conversationId: string): void {
+  private _loadMessages(cid: number): void {
     const c = getCore()
     if (!c) return
-    const raw = parseSoft<unknown[]>(c.ngomaMessages(conversationId, this.currentUserId))
-    const cid = Number(conversationId)
+    const raw = parseSoft<unknown[]>(c.ngomaMessages(this._cid(cid), this.currentUserId))
     this._messages.set(
       cid,
       (raw ?? []).map((r: any) => ({
@@ -347,119 +362,130 @@ class MessagingBridgeCore implements MessagingBridge {
   private _sendNow(conversationId: number, text: string, replyToId: number | undefined, attachment: string): void {
     const c = getCore()
     if (!c) return
-    const raw = c.ngomaSend(
-      String(conversationId),
+    this._write((done) => c.ngomaSend(
+      this._cid(conversationId),
       this.currentUserId,
       text,
       String(replyToId ?? 0),
       attachment,
-    )
-    if (raw.includes('"error"')) console.error('[NGoma] envoi refusé :', raw)
-    this._loadMessages(String(conversationId))
-    this.emit()
+      done,
+    ), 'envoi du message')
   }
 
   edit(messageId: number, text: string): void {
     const c = getCore()
     if (!c) return
-    const raw = c.ngomaEditMessage(String(messageId), this.currentUserId, text)
-    if (raw.includes('"error"')) console.error('[NGoma] modification du message refusée :', raw)
-    this._reloadAllMessages()
-    this.emit()
+    this._write((done) => c.ngomaEditMessage(String(messageId), this.currentUserId, text, done), 'modification du message')
   }
 
   remove(messageId: number): void {
     const c = getCore()
     if (!c) return
-    c.ngomaDeleteMessage(String(messageId), this.currentUserId)
-    this._reloadAllMessages()
-    this.emit()
+    this._write((done) => c.ngomaDeleteMessage(String(messageId), this.currentUserId, done), 'suppression du message')
   }
 
   /** « Supprimer pour moi » (RG-M11) : masque le message pour l'utilisateur connecté seulement. */
   removeForMe(messageId: number): void {
     const c = getCore()
     if (!c) return
-    const raw = c.ngomaRemoveForMe(String(messageId), this.currentUserId)
-    if (raw.includes('"error"')) console.error('[NGoma] suppression pour moi refusée :', raw)
-    this._reloadAllMessages()
-    this.emit()
+    this._write((done) => c.ngomaRemoveForMe(String(messageId), this.currentUserId, done), 'suppression pour moi')
   }
 
   react(messageId: number, emoji: string): void {
     const c = getCore()
     if (!c) return
     // Les emojis passent directement (👍 ❤️ 😂 😮) — le core les accepte tels quels
-    c.ngomaReact(String(messageId), this.currentUserId, emoji)
-    this._reloadAllMessages()
-    this.emit()
+    this._write((done) => c.ngomaReact(String(messageId), this.currentUserId, emoji, done), 'réaction')
   }
 
   markRead(conversationId: number): void {
     const c = getCore()
     if (!c) return
-    c.ngomaMarkRead(String(conversationId), this.currentUserId)
-    this.reload()
-    this.emit()
+    this._write((done) => c.ngomaMarkRead(this._cid(conversationId), this.currentUserId, done), 'lecture')
   }
 
   setPinned(conversationId: number, value: boolean): void {
-    this._patchConv(conversationId, (c) =>
-      c.ngomaSetPinned(String(conversationId), this.currentUserId, value))
+    this._patchConv((c, done) =>
+      c.ngomaSetPinned(this._cid(conversationId), this.currentUserId, value, done))
   }
 
   setMuted(conversationId: number, value: boolean): void {
-    this._patchConv(conversationId, (c) =>
-      c.ngomaSetMuted(String(conversationId), this.currentUserId, value))
+    this._patchConv((c, done) =>
+      c.ngomaSetMuted(this._cid(conversationId), this.currentUserId, value, done))
   }
 
   setArchived(conversationId: number, value: boolean): void {
-    this._patchConv(conversationId, (c) =>
-      c.ngomaSetArchived(String(conversationId), this.currentUserId, value))
+    this._patchConv((c, done) =>
+      c.ngomaSetArchived(this._cid(conversationId), this.currentUserId, value, done))
   }
 
-  /**
-   * Crée une conversation.
-   * title = numéro de téléphone de l'interlocuteur (RG-C3).
-   * RG-C2 : si la conversation existe déjà, retourne son id.
-   */
   /** Supprime la conversation du côté de l'utilisateur connecté seulement. */
   deleteConversation(conversationId: number): void {
     const c = getCore()
     if (!c) return
-    c.ngomaDeleteConversation(String(conversationId), this.currentUserId)
-    this.reload()
-    this.emit()
+    this._write((done) => c.ngomaDeleteConversation(this._cid(conversationId), this.currentUserId, done), 'suppression de la conversation')
   }
 
+  /**
+   * Crée une conversation, ou rouvre celle qui existe déjà (RG-C2).
+   * title = identifiant (téléphone ou e-mail) de l'interlocuteur (RG-C3).
+   * L'écran attend l'identifiant de la conversation tout de suite, mais l'écriture (TGate.data) est
+   * asynchrone : on vérifie l'interlocuteur par une lecture, on renvoie un identifiant provisoire,
+   * et la conversation apparaît sous cet identifiant dès qu'elle est enregistrée.
+   * Renvoie -1 si l'interlocuteur n'existe pas (l'écran affiche alors son message d'erreur).
+   */
   createConversation(title: string): number {
     const c = getCore()
     if (!c) return new MessagingBridgeMock().createConversation(title)
 
-    const raw = c.ngomaCreateConversation(this.currentUserId, title.trim())
-    const result = parseSoft<{ id: string; existing: boolean }>(raw)
-    if (!result) return -1
-    this.reload()
-    this.emit()
-    return Number(result.id)
+    const identifier = title.trim()
+    const found = parseSoft<any[]>(c.ngomaSearchUsers(identifier, this.currentUserId)) ?? []
+    if (!found.some((u) => u.identifier === identifier)) return -1
+
+    const provisional = MessagingBridgeCore._nextProvisionalId++
+    write((done) => c.ngomaCreateConversation(this.currentUserId, identifier, done)).then((raw) => {
+      const result = parseSoft<{ id: string; existing: boolean }>(raw)
+      if (result) {
+        const real = Number(result.id)
+        this._aliases.set(provisional, real)
+        // Conversation rouverte : ses messages déjà connus ne doivent pas déclencher le son
+        const known = this._knownReceived.get(real)
+        if (known !== undefined) this._knownReceived.set(provisional, known)
+      } else report(raw, 'création de la conversation')
+      this.reload()
+      this.emit()
+    })
+    return provisional
   }
 
   // ---------------------------------------------------------------------------
   // Helpers privés
   // ---------------------------------------------------------------------------
 
-  private _patchConv(conversationId: number, action: (c: NGomaCore) => void): void {
-    const c = getCore()
-    if (!c) return
-    action(c)
-    this.reload()
-    this.emit()
+  /** Identifiant réel (core) d'une conversation affichée, sous forme de chaîne. */
+  private _cid(shownId: number): string {
+    return String(this._aliases.get(shownId) ?? shownId)
   }
 
-  private _reloadAllMessages(): void {
-    for (const conv of this._conversations) {
-      this._loadMessages(String(conv.id))
-    }
+  /** Identifiant affiché d'une conversation : le provisoire si l'écran l'a reçu à la création. */
+  private _shown(realId: number): number {
+    for (const [provisional, real] of this._aliases) if (real === realId) return provisional
+    return realId
+  }
+
+  private _patchConv(action: (c: NGomaCore, done: (json: string) => void) => void): void {
+    const c = getCore()
+    if (!c) return
+    this._write((done) => action(c, done), 'modification de la conversation')
+  }
+
+  /** Écriture puis relecture des conversations et des messages, une fois l'enregistrement fait. */
+  private _write(call: (done: (json: string) => void) => void, action: string): void {
+    write(call).then((raw) => {
+      report(raw, action)
+      this.reload()
+      this.emit()
+    })
   }
 }
 
@@ -555,6 +581,14 @@ class VideoBridgeCore implements VideoBridge {
     this.poller.emit()
   }
 
+  /** Écriture du core puis relecture du fil, une fois l'enregistrement fait. */
+  private write(call: (done: (json: string) => void) => void, action: string): void {
+    write(call).then((raw) => {
+      report(raw, action)
+      this.changed()
+    })
+  }
+
   /** Identifiant réel de l'utilisateur connecté, ou null (l'action est alors ignorée). */
   private me(): string | null {
     if (currentUserId == null) { console.warn('[NGoma] aucun utilisateur connecté'); return null }
@@ -603,8 +637,7 @@ class VideoBridgeCore implements VideoBridge {
 
     const file = input.file
     if (!file) {
-      report(c.ngomaCreatePost(me, input.caption, '', '', '0'), 'publication')
-      this.changed()
+      this.write((done) => c.ngomaCreatePost(me, input.caption, '', '', '0', done), 'publication')
       return pending
     }
     const type = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : ''
@@ -614,10 +647,7 @@ class VideoBridgeCore implements VideoBridge {
       return pending
     }
     readAsDataUrl(file)
-      .then((data) => {
-        report(c.ngomaCreatePost(me, input.caption, type, data, String(file.size)), 'publication')
-        this.changed()
-      })
+      .then((data) => this.write((done) => c.ngomaCreatePost(me, input.caption, type, data, String(file.size), done), 'publication'))
       .catch((e) => console.error('[NGoma] lecture du fichier impossible :', e))
     return pending
   }
@@ -626,24 +656,21 @@ class VideoBridgeCore implements VideoBridge {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.editPost(postId, caption)
     if (!me) return
-    report(c.ngomaEditPost(String(postId), me, caption), 'modification de la publication')
-    this.changed()
+    this.write((done) => c.ngomaEditPost(String(postId), me, caption, done), 'modification de la publication')
   }
 
   removePost(postId: number): void {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.removePost(postId)
     if (!me) return
-    report(c.ngomaDeletePost(String(postId), me), 'suppression de la publication')
-    this.changed()
+    this.write((done) => c.ngomaDeletePost(String(postId), me, done), 'suppression de la publication')
   }
 
   toggleLike(postId: number): void {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.toggleLike(postId)
     if (!me) return
-    report(c.ngomaToggleLike(String(postId), me), 'like')
-    this.changed()
+    this.write((done) => c.ngomaToggleLike(String(postId), me, done), 'like')
   }
 
   // ── Commentaires et réponses ───────────────────────────────────────────────
@@ -652,32 +679,28 @@ class VideoBridgeCore implements VideoBridge {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.addComment(postId, text, parentId)
     if (!me) return
-    report(c.ngomaAddComment(String(postId), me, text, String(parentId ?? 0)), 'commentaire')
-    this.changed()
+    this.write((done) => c.ngomaAddComment(String(postId), me, text, String(parentId ?? 0), done), 'commentaire')
   }
 
   editComment(commentId: number, text: string): void {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.editComment(commentId, text)
     if (!me) return
-    report(c.ngomaEditComment(String(commentId), me, text), 'modification du commentaire')
-    this.changed()
+    this.write((done) => c.ngomaEditComment(String(commentId), me, text, done), 'modification du commentaire')
   }
 
   removeComment(commentId: number): void {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.removeComment(commentId)
     if (!me) return
-    report(c.ngomaRemoveComment(String(commentId), me), 'suppression du commentaire')
-    this.changed()
+    this.write((done) => c.ngomaRemoveComment(String(commentId), me, done), 'suppression du commentaire')
   }
 
   toggleCommentLike(commentId: number): void {
     const c = getCore(); const me = this.me()
     if (!c) return this.mock.toggleCommentLike(commentId)
     if (!me) return
-    report(c.ngomaToggleCommentLike(String(commentId), me), 'like du commentaire')
-    this.changed()
+    this.write((done) => c.ngomaToggleCommentLike(String(commentId), me, done), 'like du commentaire')
   }
 }
 

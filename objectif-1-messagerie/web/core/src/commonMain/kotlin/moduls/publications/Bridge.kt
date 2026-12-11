@@ -12,9 +12,17 @@ import ai.tambo.foundation.ngoma.models.utilisateurs.User
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.all
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.arr
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.error
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.guard
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.n
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.notReady
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.now
 import ai.tambo.foundation.ngoma.moduls.utilisateurs.obj
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.refId
+import ai.tambo.foundation.ngoma.moduls.utilisateurs.rows
+import ai.tambo.tmodeler.ms.ext.delete
+import ai.tambo.tmodeler.ms.ext.save
+import ai.tambo.tmodeler.scheduler.TGate
+import ai.tambo.tmodeler.scheduler.TmsScope
 import kotlin.js.ExperimentalJsExport
 import kotlin.js.JsExport
 import kotlin.js.JsName
@@ -55,7 +63,7 @@ private fun findActiveUser(userId: String): User? {
 fun ngomaPosts(): String {
     checkReady()?.let { return it }
     return try {
-        arr(all(Post.tms).sortedByDescending { n { it.publishedAt_?.toString() } ?: "" }.map { postJson(it) })
+        feedJson { true }
     } catch (e: Throwable) { fail("READ_FAILED", e) }
 }
 
@@ -66,10 +74,7 @@ fun ngomaUserPosts(authorId: String): String {
     checkReady()?.let { return it }
     return try {
         val aid = authorId.toLongOrNull() ?: return error("INVALID_ID")
-        arr(all(Post.tms)
-            .filter { n { it.author_?._id_ } == aid }
-            .sortedByDescending { n { it.publishedAt_?.toString() } ?: "" }
-            .map { postJson(it) })
+        feedJson { refId(it.author) == aid }
     } catch (e: Throwable) { fail("READ_FAILED", e) }
 }
 
@@ -80,32 +85,35 @@ fun ngomaUserPosts(authorId: String): String {
  */
 @JsExport
 @JsName("ngomaCreatePost")
-fun ngomaCreatePost(authorId: String, caption: String, mediaType: String, mediaData: String, sizeBytes: String): String {
-    checkReady()?.let { return it }
+fun ngomaCreatePost(authorId: String, caption: String, mediaType: String, mediaData: String, sizeBytes: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("CREATE_FAILED") { createPost(authorId, caption, mediaType, mediaData, sizeBytes) }) }
+}
+
+context(TmsScope)
+private fun createPost(authorId: String, caption: String, mediaType: String, mediaData: String, sizeBytes: String): String {
     val hasMedia = mediaData.isNotBlank()
     if (!hasMedia && caption.isBlank()) return error("CAPTION_REQUIRED")             // RG-P1
     if (hasMedia && mediaType !in setOf("image", "video")) return error("INVALID_MEDIA_TYPE") // RG-F2
     val size = sizeBytes.toLongOrNull() ?: 0L
     if (hasMedia && size > MAX_MEDIA_BYTES) return error("MEDIA_TOO_LARGE")       // RG-F3
-    return try {
-        val author = findActiveUser(authorId) ?: return error("USER_NOT_FOUND")
-        val post = Post().apply {
-            author_      = author
-            caption_     = caption.trim()
-            publishedAt_ = now()
+    val author = findActiveUser(authorId) ?: return error("USER_NOT_FOUND")
+    val post = Post().apply {
+        author_      = author
+        caption_     = caption.trim()
+        publishedAt_ = now()
+    }
+    if (hasMedia) {
+        val media = Media().apply {
+            dataUrl_      = mediaData
+            type_      = mediaType
+            sizeBytes_ = size
         }
-        if (hasMedia) {
-            val media = Media().apply {
-                dataUrl_      = mediaData
-                type_      = mediaType
-                sizeBytes_ = size
-            }
-            media.isave()
-            post.media_ = media
-        }
-        post.isave()
-        postJson(post)
-    } catch (e: Throwable) { fail("CREATE_FAILED", e) }
+        Media.tms.save(media)
+        post.media_ = media
+    }
+    Post.tms.save(post)
+    return obj("ok" to true, "id" to post._id_.toString())
 }
 
 /** Contenu d'un média (data URL), lu seulement au moment de l'afficher (RG-F5). */
@@ -128,43 +136,52 @@ private fun mediaOf(post: Post): Media? = n { post.media_ }?.takeIf { it.dataUrl
  */
 @JsExport
 @JsName("ngomaEditPost")
-fun ngomaEditPost(postId: String, authorId: String, newCaption: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val post = findPost(postId) ?: return error("NOT_FOUND")
-        if (n { post.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
-        val hasMedia = mediaOf(post) != null
-        if (!hasMedia && newCaption.isBlank()) return error("CAPTION_REQUIRED")
-        post.caption_ = newCaption.trim()
-        post.edited_  = true
-        post.isave()
-        obj("ok" to true)
-    } catch (e: Throwable) { fail("UPDATE_FAILED", e) }
+fun ngomaEditPost(postId: String, authorId: String, newCaption: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("UPDATE_FAILED") { editPost(postId, authorId, newCaption) }) }
+}
+
+context(TmsScope)
+private fun editPost(postId: String, authorId: String, newCaption: String): String {
+    val post = findPost(postId) ?: return error("NOT_FOUND")
+    if (n { post.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
+    val hasMedia = mediaOf(post) != null
+    if (!hasMedia && newCaption.isBlank()) return error("CAPTION_REQUIRED")
+    post.caption_ = newCaption.trim()
+    post.edited_  = true
+    Post.tms.save(post)
+    return obj("ok" to true)
 }
 
 /** Supprime une publication et tout ce qui y est rattaché (RG-P7) ; seul l'auteur. */
 @JsExport
 @JsName("ngomaDeletePost")
-fun ngomaDeletePost(postId: String, authorId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val post = findPost(postId) ?: return error("NOT_FOUND")
-        if (n { post.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
-        deletePostCascade(post)
-        obj("ok" to true)
-    } catch (e: Throwable) { fail("DELETE_FAILED", e) }
+fun ngomaDeletePost(postId: String, authorId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("DELETE_FAILED") { deletePost(postId, authorId) }) }
+}
+
+context(TmsScope)
+private fun deletePost(postId: String, authorId: String): String {
+    val post = findPost(postId) ?: return error("NOT_FOUND")
+    if (n { post.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
+    deletePostCascade(post)
+    return obj("ok" to true)
 }
 
 /** RG-P7 : likes, commentaires et réponses, likes de ces commentaires, média, puis la publication. */
+context(TmsScope)
 internal fun deletePostCascade(post: Post) {
     val pid = post._id_
-    all(Like.tms).filter { n { it.post_?._id_ } == pid }.forEach { it.idelete() }
+    all(Like.tms).filter { n { it.post_?._id_ } == pid }.forEach { Like.tms.delete(it) }
     val comments = all(Comment.tms).filter { n { it.post_?._id_ } == pid }
     val commentIds = comments.map { it._id_ }.toSet()
-    all(CommentLike.tms).filter { n { it.comment_?._id_ } in commentIds }.forEach { it.idelete() }
-    comments.forEach { it.idelete() }
-    mediaOf(post)?.idelete()
-    post.idelete()
+    all(CommentLike.tms).filter { n { it.comment_?._id_ } in commentIds }.forEach { CommentLike.tms.delete(it) }
+    // Réponses d'abord, puis commentaires principaux (une réponse référence son parent)
+    comments.sortedByDescending { if (n { it.parent_?._id_ } != null) 1 else 0 }.forEach { Comment.tms.delete(it) }
+    val media = mediaOf(post)
+    Post.tms.delete(post)
+    if (media != null) Media.tms.delete(media)
 }
 
 // =============================================================================
@@ -174,18 +191,21 @@ internal fun deletePostCascade(post: Post) {
 /** « J'aime » en bascule : un seul par utilisateur et par publication (RG-L1, RG-L2). */
 @JsExport
 @JsName("ngomaToggleLike")
-fun ngomaToggleLike(postId: String, userId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val post = findPost(postId)       ?: return error("NOT_FOUND")
-        val user = findActiveUser(userId) ?: return error("USER_NOT_FOUND")
-        val existing = all(Like.tms).firstOrNull {
-            n { it.post_?._id_ } == post._id_ && n { it.user_?._id_ } == user._id_
-        }
-        if (existing != null) existing.idelete()
-        else Like().apply { post_ = post; user_ = user; createdAt_ = now() }.isave()
-        obj("ok" to true, "liked" to (existing == null))
-    } catch (e: Throwable) { fail("LIKE_FAILED", e) }
+fun ngomaToggleLike(postId: String, userId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("LIKE_FAILED") { toggleLike(postId, userId) }) }
+}
+
+context(TmsScope)
+private fun toggleLike(postId: String, userId: String): String {
+    val post = findPost(postId)       ?: return error("NOT_FOUND")
+    val user = findActiveUser(userId) ?: return error("USER_NOT_FOUND")
+    val existing = all(Like.tms).firstOrNull {
+        n { it.post_?._id_ } == post._id_ && n { it.user_?._id_ } == user._id_
+    }
+    if (existing != null) Like.tms.delete(existing)
+    else Like.tms.save(Like().apply { post_ = post; user_ = user; createdAt_ = now() })
+    return obj("ok" to true, "liked" to (existing == null))
 }
 
 // =============================================================================
@@ -218,79 +238,91 @@ fun ngomaComments(postId: String): String {
  */
 @JsExport
 @JsName("ngomaAddComment")
-fun ngomaAddComment(postId: String, authorId: String, text: String, parentId: String): String {
-    checkReady()?.let { return it }
+fun ngomaAddComment(postId: String, authorId: String, text: String, parentId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("COMMENT_FAILED") { addComment(postId, authorId, text, parentId) }) }
+}
+
+context(TmsScope)
+private fun addComment(postId: String, authorId: String, text: String, parentId: String): String {
     if (text.isBlank()) return error("EMPTY_COMMENT")
-    return try {
-        val post   = findPost(postId)         ?: return error("NOT_FOUND")
-        val author = findActiveUser(authorId) ?: return error("USER_NOT_FOUND")
-        var parent: Comment? = null
-        if (parentId != "0" && parentId.isNotBlank()) {
-            val target = findComment(parentId) ?: return error("NOT_FOUND")
-            if (n { target.post_?._id_ } != post._id_) return error("WRONG_POST")
-            parent = n { target.parent_ } ?: target          // RG-K2 : un seul niveau
-            if (parent.deleted_) return error("COMMENT_DELETED") // RG-K8
-        }
-        val comment = Comment().apply {
-            post_      = post
-            author_    = author
-            text_      = text.trim()
-            createdAt_ = now()
-        }
-        if (parent != null) comment.parent_ = parent
-        comment.isave()
-        obj("ok" to true, "id" to comment._id_.toString())
-    } catch (e: Throwable) { fail("COMMENT_FAILED", e) }
+    val post   = findPost(postId)         ?: return error("NOT_FOUND")
+    val author = findActiveUser(authorId) ?: return error("USER_NOT_FOUND")
+    var parent: Comment? = null
+    if (parentId != "0" && parentId.isNotBlank()) {
+        val target = findComment(parentId) ?: return error("NOT_FOUND")
+        if (n { target.post_?._id_ } != post._id_) return error("WRONG_POST")
+        parent = n { target.parent_ } ?: target          // RG-K2 : un seul niveau
+        if (parent.deleted_) return error("COMMENT_DELETED") // RG-K8
+    }
+    val comment = Comment().apply {
+        post_      = post
+        author_    = author
+        text_      = text.trim()
+        createdAt_ = now()
+    }
+    if (parent != null) comment.parent_ = parent
+    Comment.tms.save(comment)
+    return obj("ok" to true, "id" to comment._id_.toString())
 }
 
 /** Modifie son commentaire (RG-K3, RG-K8). */
 @JsExport
 @JsName("ngomaEditComment")
-fun ngomaEditComment(commentId: String, authorId: String, text: String): String {
-    checkReady()?.let { return it }
+fun ngomaEditComment(commentId: String, authorId: String, text: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("UPDATE_FAILED") { editComment(commentId, authorId, text) }) }
+}
+
+context(TmsScope)
+private fun editComment(commentId: String, authorId: String, text: String): String {
     if (text.isBlank()) return error("EMPTY_COMMENT")
-    return try {
-        val c = findComment(commentId) ?: return error("NOT_FOUND")
-        if (n { c.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
-        if (c.deleted_) return error("COMMENT_DELETED")
-        c.text_   = text.trim()
-        c.edited_ = true
-        c.isave()
-        obj("ok" to true)
-    } catch (e: Throwable) { fail("UPDATE_FAILED", e) }
+    val c = findComment(commentId) ?: return error("NOT_FOUND")
+    if (n { c.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
+    if (c.deleted_) return error("COMMENT_DELETED")
+    c.text_   = text.trim()
+    c.edited_ = true
+    Comment.tms.save(c)
+    return obj("ok" to true)
 }
 
 /** Supprime son commentaire : suppression douce (RG-K4). */
 @JsExport
 @JsName("ngomaRemoveComment")
-fun ngomaRemoveComment(commentId: String, authorId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val c = findComment(commentId) ?: return error("NOT_FOUND")
-        if (n { c.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
-        c.text_    = ""
-        c.deleted_ = true
-        c.isave()
-        obj("ok" to true)
-    } catch (e: Throwable) { fail("DELETE_FAILED", e) }
+fun ngomaRemoveComment(commentId: String, authorId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("DELETE_FAILED") { removeComment(commentId, authorId) }) }
+}
+
+context(TmsScope)
+private fun removeComment(commentId: String, authorId: String): String {
+    val c = findComment(commentId) ?: return error("NOT_FOUND")
+    if (n { c.author_?._id_ }?.toString() != authorId) return error("FORBIDDEN")
+    c.text_    = ""
+    c.deleted_ = true
+    Comment.tms.save(c)
+    return obj("ok" to true)
 }
 
 /** « J'aime » en bascule sur un commentaire (RG-K7, RG-K8). */
 @JsExport
 @JsName("ngomaToggleCommentLike")
-fun ngomaToggleCommentLike(commentId: String, userId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val c    = findComment(commentId)  ?: return error("NOT_FOUND")
-        val user = findActiveUser(userId)  ?: return error("USER_NOT_FOUND")
-        if (c.deleted_) return error("COMMENT_DELETED")
-        val existing = all(CommentLike.tms).firstOrNull {
-            n { it.comment_?._id_ } == c._id_ && n { it.user_?._id_ } == user._id_
-        }
-        if (existing != null) existing.idelete()
-        else CommentLike().apply { comment_ = c; user_ = user; createdAt_ = now() }.isave()
-        obj("ok" to true, "liked" to (existing == null))
-    } catch (e: Throwable) { fail("LIKE_FAILED", e) }
+fun ngomaToggleCommentLike(commentId: String, userId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("LIKE_FAILED") { toggleCommentLike(commentId, userId) }) }
+}
+
+context(TmsScope)
+private fun toggleCommentLike(commentId: String, userId: String): String {
+    val c    = findComment(commentId)  ?: return error("NOT_FOUND")
+    val user = findActiveUser(userId)  ?: return error("USER_NOT_FOUND")
+    if (c.deleted_) return error("COMMENT_DELETED")
+    val existing = all(CommentLike.tms).firstOrNull {
+        n { it.comment_?._id_ } == c._id_ && n { it.user_?._id_ } == user._id_
+    }
+    if (existing != null) CommentLike.tms.delete(existing)
+    else CommentLike.tms.save(CommentLike().apply { comment_ = c; user_ = user; createdAt_ = now() })
+    return obj("ok" to true, "liked" to (existing == null))
 }
 
 // =============================================================================
@@ -299,12 +331,27 @@ fun ngomaToggleCommentLike(commentId: String, userId: String): String {
 
 private fun idList(ids: List<Long>): String = ids.joinToString(",", "[", "]")
 
-private fun postJson(post: Post): String {
-    val likers = all(Like.tms).filter { n { it.post_?._id_ } == post._id_ }.mapNotNull { n { it.user_?._id_ } }
-    val media  = mediaOf(post)
+/**
+ * Fil au format de l'interface : une seule lecture des publications, des likes et des médias,
+ * sans charger les relations (voir rows / refId), la plus récente en premier (RG-P4).
+ */
+private fun feedJson(keep: (Post) -> Boolean): String {
+    val likes  = rows(Like.tms).groupBy { refId(it.post) }
+    val medias = rows(Media.tms).associateBy { it._id_ }
+    return arr(rows(Post.tms)
+        .filter(keep)
+        .sortedByDescending { n { it.publishedAt_?.toString() } ?: "" }
+        .map { post ->
+            val media  = medias[refId(post.media)]?.takeIf { it.dataUrl_.isNotEmpty() }
+            val likers = likes[post._id_].orEmpty().mapNotNull { refId(it.user) }
+            postJson(post, media, likers)
+        })
+}
+
+private fun postJson(post: Post, media: Media?, likers: List<Long>): String {
     val base = obj(
         "id"          to post._id_.toString(),
-        "authorId"    to (n { post.author_?._id_?.toString() } ?: ""),
+        "authorId"    to (refId(post.author)?.toString() ?: ""),
         "caption"     to post.caption_,
         "mediaType"   to (media?.type_ ?: ""),
         "mediaId"     to (media?._id_?.toString() ?: ""),

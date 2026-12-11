@@ -9,7 +9,14 @@ import ai.tambo.foundation.ngoma.models.utilisateurs.User
 import ai.tambo.foundation.ngoma.moduls.publications.deletePostCascade
 import ai.tambo.tmodeler.model.TModel
 import ai.tambo.tmodeler.ms.Tms
-import ai.tambo.tmodeler.ms.ext.ibuild
+import ai.tambo.tmodeler.field.advanced.ModelField
+import ai.tambo.tmodeler.ms.ext.delete
+import ai.tambo.tmodeler.ms.ext.disableDeepLink
+import ai.tambo.tmodeler.ms.ext.filter
+import ai.tambo.tmodeler.ms.ext.lazy
+import ai.tambo.tmodeler.ms.ext.save
+import ai.tambo.tmodeler.scheduler.TGate
+import ai.tambo.tmodeler.scheduler.TmsScope
 import kotlinx.datetime.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -48,11 +55,43 @@ internal fun error(code: String): String = "{\"error\":\"$code\"}"
 
 internal inline fun <R> n(f: () -> R?): R? = try { f() } catch (_: NullPointerException) { null }
 
-internal fun <T : TModel<T>> all(tms: Tms<T>): List<T> = tms.with(tms.lambda).ibuild()
+/** Lecture de toutes les lignes d'un modèle : lazy() + filter() (TModeler ms.ext). */
+internal fun <T : TModel<T>> all(tms: Tms<T>): List<T> = tms.with(tms.lambda).lazy().filter().coreBuild()
+
+/**
+ * Lecture rapide pour l'affichage : les relations (ModelField) ne sont pas chargées (deep link désactivé),
+ * on lit seulement leur identifiant avec refId(). Environ 40 fois plus rapide que all() sur les messages.
+ * Ne pas enregistrer un objet lu ainsi : ses relations ne sont pas chargées.
+ */
+internal fun <T : TModel<T>> rows(tms: Tms<T>): List<T> =
+    tms.with(tms.lambda).disableDeepLink().lazy().filter().coreBuild()
+
+/** Identifiant de l'objet lié par une relation, sans le charger (TModeler le garde en négatif tant qu'il n'est pas chargé). */
+internal fun refId(field: ModelField<*>?): Long? {
+    val v = field?.getValue() as? Number ?: return null
+    val id = v.toLong().let { if (it < 0) -it else it }
+    return if (id > 0) id else null
+}
+
+/**
+ * Écritures : toujours dans TGate.data, avec « Modèle.tms.save(objet) » et « Modèle.tms.delete(objet) »
+ * (isave() et idelete() sont interdits). TGate.data est asynchrone : la fonction exportée ne renvoie rien,
+ * le résultat JSON est transmis à React par le callback `done`, une fois l'écriture faite.
+ */
+internal inline fun guard(code: String, body: () -> String): String = try { body() } catch (e: Throwable) {
+    println("[NGoma] $code : $e")
+    obj("error" to code, "detail" to e.toString())
+}
 
 internal fun now() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
 
 private fun checkReady(): String? = if (!NGomaCore.ready_) error("NOT_READY") else null
+
+/** Écriture demandée avant ngomaInit : `done` reçoit tout de suite NOT_READY. */
+internal fun notReady(done: (String) -> Unit): Boolean {
+    if (NGomaCore.ready_) return false
+    done(error("NOT_READY")); return true
+}
 
 private fun findUser(userId: String): User? {
     val uid = userId.toLongOrNull() ?: return null
@@ -73,8 +112,13 @@ private fun findUser(userId: String): User? {
  */
 @JsExport
 @JsName("ngomaRegister")
-fun ngomaRegister(name: String, identifier: String, passwordHash: String): String {
-    checkReady()?.let { return it }
+fun ngomaRegister(name: String, identifier: String, passwordHash: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("REGISTER_FAILED") { register(name, identifier, passwordHash) }) }
+}
+
+context(TmsScope)
+private fun register(name: String, identifier: String, passwordHash: String): String {
     val nm = name.trim()
     val id = identifier.trim()
     if (nm.isEmpty())           return error("NAME_REQUIRED")
@@ -82,20 +126,18 @@ fun ngomaRegister(name: String, identifier: String, passwordHash: String): Strin
     if (nm.length > 50)         return error("NAME_TOO_LONG")
     if (id.isEmpty())           return error("PHONE_REQUIRED")
     if (passwordHash.isBlank()) return error("PASSWORD_REQUIRED")
-    return try {
-        if (all(User.tms).any { it.identifier_ == id }) return error("PHONE_ALREADY_USED")  // RG-U2
-        val user = User().apply {
-            name_         = nm
-            identifier_   = id
-            passwordHash_ = passwordHash
-            bio_          = ""
-            joinedAt_     = now()
-            deleted_      = false
-        }
-        user.isave()
-        openSession(user)
-        userJson(user)
-    } catch (_: Throwable) { error("REGISTER_FAILED") }
+    if (all(User.tms).any { it.identifier_ == id }) return error("PHONE_ALREADY_USED")  // RG-U2
+    val user = User().apply {
+        name_         = nm
+        identifier_   = id
+        passwordHash_ = passwordHash
+        bio_          = ""
+        joinedAt_     = now()
+        deleted_      = false
+    }
+    User.tms.save(user)
+    openSession(user)
+    return userJson(user)
 }
 
 /**
@@ -104,15 +146,17 @@ fun ngomaRegister(name: String, identifier: String, passwordHash: String): Strin
  */
 @JsExport
 @JsName("ngomaLogin")
-fun ngomaLogin(identifier: String, passwordHash: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val user = all(User.tms).firstOrNull {
-            !it.deleted_ && it.identifier_ == identifier.trim() && it.passwordHash_ == passwordHash
-        } ?: return error("INVALID_CREDENTIALS")
-        openSession(user)
-        userJson(user)
-    } catch (_: Throwable) { error("LOGIN_FAILED") }
+fun ngomaLogin(identifier: String, passwordHash: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data {
+        done(guard("LOGIN_FAILED") {
+            val user = all(User.tms).firstOrNull {
+                !it.deleted_ && it.identifier_ == identifier.trim() && it.passwordHash_ == passwordHash
+            }
+            if (user == null) error("INVALID_CREDENTIALS")
+            else { openSession(user); userJson(user) }
+        })
+    }
 }
 
 /** Restaure la session enregistrée (RG-U6). */
@@ -131,12 +175,14 @@ fun ngomaRestoreSession(): String {
 /** Déconnexion : vide la session (RG-U6). */
 @JsExport
 @JsName("ngomaLogout")
-fun ngomaLogout(): String {
-    checkReady()?.let { return it }
-    return try {
-        all(Session.tms).forEach { it.idelete() }
-        obj("ok" to true)
-    } catch (_: Throwable) { error("LOGOUT_FAILED") }
+fun ngomaLogout(done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data {
+        done(guard("LOGOUT_FAILED") {
+            all(Session.tms).forEach { Session.tms.delete(it) }
+            obj("ok" to true)
+        })
+    }
 }
 
 // =============================================================================
@@ -199,32 +245,38 @@ fun ngomaGetUser(userId: String): String {
  */
 @JsExport
 @JsName("ngomaUpdateProfile")
-fun ngomaUpdateProfile(userId: String, newName: String, newBio: String): String {
-    checkReady()?.let { return it }
+fun ngomaUpdateProfile(userId: String, newName: String, newBio: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("UPDATE_FAILED") { updateProfile(userId, newName, newBio) }) }
+}
+
+context(TmsScope)
+private fun updateProfile(userId: String, newName: String, newBio: String): String {
     val nm = newName.trim()
     if (nm.isNotEmpty() && nm.length < 2) return error("NAME_TOO_SHORT")
     if (nm.length > 50)                   return error("NAME_TOO_LONG")
-    return try {
-        val user = findUser(userId) ?: return error("USER_NOT_FOUND")
-        if (user.deleted_) return error("USER_NOT_FOUND")
-        if (nm.isNotEmpty()) user.name_ = nm
-        user.bio_ = newBio.trim()
-        user.isave()
-        userJson(user)
-    } catch (_: Throwable) { error("UPDATE_FAILED") }
+    val user = findUser(userId) ?: return error("USER_NOT_FOUND")
+    if (user.deleted_) return error("USER_NOT_FOUND")
+    if (nm.isNotEmpty()) user.name_ = nm
+    user.bio_ = newBio.trim()
+    User.tms.save(user)
+    return userJson(user)
 }
 
 @JsExport
 @JsName("ngomaUpdateAvatar")
-fun ngomaUpdateAvatar(userId: String, avatarData: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val user = findUser(userId) ?: return error("USER_NOT_FOUND")
-        if (user.deleted_) return error("USER_NOT_FOUND")
-        user.avatarUrl_ = avatarData
-        user.isave()
-        obj("ok" to true)
-    } catch (_: Throwable) { error("UPDATE_FAILED") }
+fun ngomaUpdateAvatar(userId: String, avatarData: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("UPDATE_FAILED") { updateAvatar(userId, avatarData) }) }
+}
+
+context(TmsScope)
+private fun updateAvatar(userId: String, avatarData: String): String {
+    val user = findUser(userId) ?: return error("USER_NOT_FOUND")
+    if (user.deleted_) return error("USER_NOT_FOUND")
+    user.avatarUrl_ = avatarData
+    User.tms.save(user)
+    return obj("ok" to true)
 }
 
 /**
@@ -234,29 +286,34 @@ fun ngomaUpdateAvatar(userId: String, avatarData: String): String {
  */
 @JsExport
 @JsName("ngomaDeleteAccount")
-fun ngomaDeleteAccount(userId: String): String {
-    checkReady()?.let { return it }
-    return try {
-        val user = findUser(userId) ?: return error("USER_NOT_FOUND")
-        all(Post.tms).filter { n { it.author_?._id_ } == user._id_ }.forEach { deletePostCascade(it) }
-        user.name_         = "Compte supprimé"
-        user.identifier_   = "deleted-${user._id_}"   // libère l'identifiant (unique, mais jamais saisi)
-        user.passwordHash_ = ""
-        user.bio_          = ""
-        user.deleted_      = true
-        user.isave()
-        all(Session.tms).forEach { it.idelete() }
-        obj("ok" to true)
-    } catch (_: Throwable) { error("DELETE_FAILED") }
+fun ngomaDeleteAccount(userId: String, done: (String) -> Unit) {
+    if (notReady(done)) return
+    TGate.data { done(guard("DELETE_FAILED") { deleteAccount(userId) }) }
+}
+
+context(TmsScope)
+private fun deleteAccount(userId: String): String {
+    val user = findUser(userId) ?: return error("USER_NOT_FOUND")
+    all(Post.tms).filter { n { it.author_?._id_ } == user._id_ }.forEach { deletePostCascade(it) }
+    user.name_         = "Compte supprimé"
+    user.identifier_   = "deleted-${user._id_}"   // libère l'identifiant (unique, mais jamais saisi)
+    user.passwordHash_ = ""
+    user.bio_          = ""
+    user.avatarUrl_    = ""
+    user.deleted_      = true
+    User.tms.save(user)
+    all(Session.tms).forEach { Session.tms.delete(it) }
+    return obj("ok" to true)
 }
 
 // =============================================================================
 // Helpers privés
 // =============================================================================
 
+context(TmsScope)
 private fun openSession(user: User) {
-    all(Session.tms).forEach { it.idelete() }
-    Session().apply { currentUser_ = user }.isave()
+    all(Session.tms).forEach { Session.tms.delete(it) }
+    Session.tms.save(Session().apply { currentUser_ = user })
 }
 
 internal fun userJson(user: User): String = obj(
