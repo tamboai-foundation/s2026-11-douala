@@ -35,3 +35,5 @@ Posez vos questions à votre Team Lead, puis à la formation (contact@tamboai.co
 
 - Test Git : Antony Sodahlon
 - Test Git : Audrey AKIYEMI
+
+- Test Git : Brou Sievie Jean Marc
